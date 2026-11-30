@@ -111,7 +111,7 @@ jobs:
       - name: Установочный архив сервера (образы, готовые агенты)
         run: ./make-server-bundle.sh
 
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
 
       # Проверка у получателя — docs/install.md, «Проверка подлинности релиза».
       # Публичный журнал Sigstore (Rekor) получает имя репозитория, workflow,
