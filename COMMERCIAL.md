@@ -26,9 +26,8 @@ or acquisition of the project as a whole.
 
 ## Contact
 
-Contact the author through the GitHub profile
-[@dfmjteh-dev](https://github.com/dfmjteh-dev). Please do not use public issues
-for commercial questions.
+For commercial enquiries, email [watcher.audit@gmail.com](mailto:watcher.audit@gmail.com).
+Please do not use public issues for commercial questions.
 
 ---
 

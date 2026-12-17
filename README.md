@@ -158,6 +158,8 @@ Watcher is **dual-licensed**:
   embed Watcher in a proprietary product, offer it as a service without
   publishing changes, or need a support agreement.
 
+For licensing, partnerships or acquisition enquiries, email [watcher.audit@gmail.com](mailto:watcher.audit@gmail.com).
+
 Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing
