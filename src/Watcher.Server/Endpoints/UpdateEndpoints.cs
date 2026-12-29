@@ -15,7 +15,7 @@ public static class UpdateEndpoints
         admin.MapGet("/api/agent-packages", (Db db, ServerConfig cfg, UpdateRollout rollout) =>
         {
             var versions = AgentVersionPolicy.Load(db);
-            var groupOf = db.Inventory(null).ToDictionary(h => h.Name, h => (h.GroupId, h.GroupName));
+            var groupOf = db.HostGroupsByName();
             return Results.Ok(new
             {
                 // Версии раздельные: сервер — своя, агенты — по загруженным пакетам.
@@ -103,6 +103,7 @@ public static class UpdateEndpoints
             string? version = string.IsNullOrWhiteSpace(req.Version) ? null : req.Version.Trim();
             var before = db.GroupTargets().FirstOrDefault(g => g.Id == id);
             if (before.Name is null) return Results.NotFound();
+            if (!Db.SupportsTarget(version) && db.GroupHasActivity(id)) return Results.Conflict(new { error = Db.PolicyUnavailable });
             if (version is not null && !db.ListAgentPackages().Any(p => p.Version == version))
                 return Results.BadRequest(new { error = $"нет загруженного пакета версии {version}" });
             db.SetGroupTargetVersion(id, version);

@@ -41,6 +41,8 @@ public class EndpointPolicyTests : IDisposable
         "DELETE /api/groups/{id:long}/config auth=Management rate=-",
         "DELETE /api/server-update/uploads/{id} auth=AdminOnly rate=-",
         "DELETE /api/settings/ldap auth=AdminOnly rate=-",
+        "POST /api/activity auth=- rate=-", // Bearer агента video внутри обработчика
+        "DELETE /api/fleet/{hostId:long}/activity/{batchId:guid} auth=AdminOnly rate=-",
         "GET /api/activity auth=Recordings rate=-",
         "GET /api/agent-kit auth=AdminOnly rate=-",
         "GET /api/agent-kit/android.zip auth=AdminOnly rate=-",

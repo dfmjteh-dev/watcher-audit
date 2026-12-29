@@ -9,7 +9,11 @@ public sealed record HostGroup(long Id, string Name, int HostCount);
 // config_json хранится как есть (opaque TEXT) — сервер не парсит и не валидирует
 // содержимое, это осознанно (см. roadmap.md, Фаза 4): новые поля конфига агента
 // не требуют миграции схемы сервера, только schemaVersion внутри самого JSON.
-public sealed record ConfigEntry(string ConfigJson, int ConfigVersion);
+public sealed record ConfigEntry(string ConfigJson, int ConfigVersion)
+{
+    public long PolicyRevision { get; init; }
+    public string ModeSource { get; init; } = "default";
+}
 
 public sealed partial class Db
 {
@@ -99,6 +103,7 @@ ORDER BY g.name";
         sel.Parameters.AddWithValue("$id", groupId);
         object? existing = sel.ExecuteScalar();
         if (existing is null && CountGroupExists(c, tx, groupId) == 0) return null;
+        if (Activity(configJson) && !CanAssign(tx, groupId, true)) throw new ActivityConflictException();
         int nextVersion = (existing is null or DBNull) ? 1 : Convert.ToInt32(existing) + 1;
 
         using var upd = c.CreateCommand();
@@ -146,6 +151,7 @@ ORDER BY g.name";
 
         using var upd = c.CreateCommand();
         upd.Transaction = tx;
+        CheckHostPolicy(tx, hostId, configJson);
         upd.CommandText = "UPDATE hosts SET config_json = $j, config_version = $v WHERE id = $id";
         upd.Parameters.AddWithValue("$j", configJson);
         upd.Parameters.AddWithValue("$v", nextVersion);
@@ -159,9 +165,14 @@ ORDER BY g.name";
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
+        using var tx = c.BeginTransaction();
+        cmd.Transaction = tx;
+        CheckHostPolicy(tx, hostId, null);
         cmd.CommandText = "UPDATE hosts SET config_json = NULL, config_version = NULL WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", hostId);
-        return cmd.ExecuteNonQuery() > 0;
+        bool changed = cmd.ExecuteNonQuery() > 0;
+        tx.Commit();
+        return changed;
     }
 
     // Конфиг группы, поверх него по полям — конфиг хоста (вызывается из
@@ -178,7 +189,7 @@ ORDER BY g.name";
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = @"
-SELECT h.config_json, h.config_version, g.config_json, g.config_version
+SELECT h.config_json, h.config_version, g.config_json, g.config_version, h.policy_revision
 FROM hosts h
 LEFT JOIN host_groups g ON g.id = h.group_id
 WHERE h.name = $name";
@@ -190,7 +201,12 @@ WHERE h.name = $name";
         string? groupJson = r.IsDBNull(2) ? null : r.GetString(2);
         int groupVersion = r.IsDBNull(3) ? 0 : r.GetInt32(3);
         // Версия — только для лога агента; сумма растёт при любом сохранении.
-        return new ConfigEntry(MergeConfig(groupJson, hostJson), groupVersion + hostVersion);
+        static bool SetsMode(string? json) => json is not null && System.Text.Json.Nodes.JsonNode.Parse(json)?["captureMode"] is not null;
+        return new ConfigEntry(MergeConfig(groupJson, hostJson), groupVersion + hostVersion)
+        {
+            PolicyRevision = r.GetInt64(4),
+            ModeSource = SetsMode(hostJson) ? "host" : SetsMode(groupJson) ? "group" : "default",
+        };
     }
 
     // Поля overlay перекрывают поля baseJson; null у ключа в overlay значит

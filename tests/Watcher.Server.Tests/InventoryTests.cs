@@ -285,4 +285,25 @@ public class InventoryTests : IDisposable
         await Json(await op.PostAsJsonAsync("/api/fleet/assign-group", new { hostIds = new[] { a }, groupId = (long?)null }));
         Assert.Null(_db.ListFleetHosts(null, 100, 0).First(h => h.Id == a).GroupId);
     }
+    [Fact]
+    public async Task PreparedInventoryUsesLivePermissionsAndChangesBrowserScope()
+    {
+        long allowed = _db.CreateGroup("prepared-allowed"), other = _db.CreateGroup("prepared-other");
+        long hostId = Heartbeat("prepared-pc", groupId: allowed);
+        Segment("prepared-pc", DateTime.UtcNow.AddMinutes(-1));
+        using var viewer = await LoginAsAsync("prepared-viewer", "viewer");
+        _db.SetUserGroups(_db.UserByUsername("prepared-viewer")!.Id, [allowed]);
+        var firstMe = await Json(await viewer.GetAsync("/api/me"));
+        string? scope = firstMe.GetProperty("cacheScope").GetString();
+        Assert.False(string.IsNullOrEmpty(scope));
+        var first = await Json(await viewer.GetAsync("/api/inventory?prepared=true"));
+        Assert.Equal("prepared-pc", first.EnumerateArray().Single().GetProperty("name").GetString());
+        _db.SetHostGroup(hostId, other);
+        var secondMe = await Json(await viewer.GetAsync("/api/me"));
+        Assert.NotEqual(scope, secondMe.GetProperty("cacheScope").GetString());
+        Assert.Equal(0, (await Json(await viewer.GetAsync("/api/inventory?prepared=true"))).GetArrayLength());
+        var overview = await Json(await viewer.GetAsync("/api/overview?prepared=true"));
+        Assert.Equal(0, overview.GetProperty("hosts").GetProperty("total").GetInt32());
+    }
+
 }

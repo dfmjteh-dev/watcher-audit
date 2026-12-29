@@ -20,7 +20,7 @@ export const ConfigStateBadge = ({ state }) => {
 
 // Хост: что действует, что у агента, что у каждого процесса записи. Обновляется
 // сам — после «Сохранить» видно, как конфиг доходит.
-export function ConfigStatusPanel({ kind, id, reloadKey }) {
+export function ConfigStatusPanel({ kind, id, reloadKey, showMode }) {
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setTick(x => x + 1), 15000);
@@ -29,10 +29,15 @@ export function ConfigStatusPanel({ kind, id, reloadKey }) {
   const url = kind === 'host' ? `/api/fleet/${id}/config-status` : `/api/groups/${id}/config-status`;
   const { data } = useApi(url, `${reloadKey}:${tick}`);
   if (!data) return null;
+  const readiness = showMode && html`<div class=${data.activityReady ? 'small' : 'small warn-text'}>
+    ${data.activityReady ? t('Можно назначить сбор без видео.') :
+      t('Сбор без видео недоступен. Проверьте версию Windows-агента, цель обновления и подтверждение ревизии во всех сеансах.')}
+  </div>`;
   if (kind !== 'host') {
     const pending = [...data.pending, ...data.unknown];
     return html`
       <div class="panel config-status">
+        ${readiness}
         <b>${t('Применён на {0} из {1} хостов', data.ok, data.total)}</b>
         ${data.pending.length > 0 && html`<div class="small">${t('ожидают:')} ${data.pending.map((n, i) => html`${i ? ', ' : ''}<a href=${'#/hosts/' + encodeURIComponent(n) + '/config'}>${n}</a>`)}</div>`}
         ${data.unknown.length > 0 && html`<div class="small muted">${t('не сообщают (агент старше 0.13 или не на связи): {0}', data.unknown.join(', '))}</div>`}
@@ -40,17 +45,25 @@ export function ConfigStatusPanel({ kind, id, reloadKey }) {
       </div>`;
   }
   const e = data.expected;
+  const modeSource = { host: t('хост'), group: t('группа'), default: t('по умолчанию') };
   const source = [e.groupName ? t('группа «{0}»', e.groupName) + (e.groupVersion ? ' v' + e.groupVersion : '') : t('без группы'), e.hostVersion ? t('настройки хоста v{0}', e.hostVersion) : null].filter(Boolean).join(' + ');
   return html`
     <div class="panel config-status">
       <div><${ConfigStateBadge} state=${data.state} /> <span class="muted small">${t('действует:')} ${source} · <code>${e.hash || '—'}</code></span></div>
+      ${readiness}
+      ${showMode && html`<div class="small">
+        ${t('Режим экрана {0}, источник — {1}, ревизия {2}', e.captureMode, modeSource[e.modeSource], e.policyRevision)}
+        <div>${t('Отключение видео не отключает аудит терминала.')}</div>
+        <div>${t('Ранее записанные видео останутся в очереди до отправки или удаления по правилам хранения.')}</div>
+      </div>`}
       <ul class="small">
         <li>${t('Агент:')} ${data.delivered
           ? html`${data.delivered.current ? t('получил текущий') : html`<span class="warn-text">${t('у него старый')}</span>`} <code>${data.delivered.hash}</code>${data.delivered.at ? t(' (с {0})', fmtDt(data.delivered.at)) : ''}`
           : html`<span class="muted">${t('не сообщает свой конфиг')}</span>`}</li>
         ${data.captures.filter(c => c.alive).map(c => html`
-          <li>${t('Запись экрана, {0}:', c.user)} ${c.current ? t('применила текущий') : html`<span class="warn-text">${t('работает со старым')}</span> <code>${c.configHash || '—'}</code>`}
-            ${c.recording === false ? html` · <span class="badge">${t('не записывает — по конфигу')}</span>` : ''} <span class="muted">(${ago(c.at)})</span></li>`)}
+          <li>${t('Сеанс {0}', c.user)} ${c.current ? t('использует текущий конфиг') : html`<span class="warn-text">${t('работает со старым')}</span> <code>${c.configHash || '—'}</code>`}
+            ${c.captureMode && html` · ${c.captureMode} · ${c.policyRevision ?? '—'} · ${c.policyApplied ? t('ревизия подтверждена') : t('ревизия не подтверждена')}`}
+            ${c.captureMode === 'activity' ? html` · ${t('Без видео')}` : c.recording === false ? html` · <span class="badge">${t('не записывает — по конфигу')}</span>` : ''} <span class="muted">(${ago(c.at)})</span></li>`)}
         ${data.delivered && !data.captures.some(c => c.alive) && html`<li class="muted">${t('Запись экрана сейчас не запущена (нет сеансов пользователей, или она выключена).')}</li>`}
       </ul>
     </div>`;

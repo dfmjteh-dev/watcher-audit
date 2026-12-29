@@ -36,4 +36,8 @@
   <ItemGroup><Compile Include="..\Shared\UpdateProgress.cs" Link="Shared\UpdateProgress.cs" /></ItemGroup>
   <ItemGroup><Compile Include="..\Shared\DiagnosticArchive.cs" Link="Shared\DiagnosticArchive.cs" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Watcher.Server.Tests" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\CapturePolicy.cs" Link="Shared\CapturePolicy.cs" />
+    <Compile Include="..\Shared\ActivityBatch.cs" Link="Shared\ActivityBatch.cs" />
+  </ItemGroup>
 </Project>

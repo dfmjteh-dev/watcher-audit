@@ -42,7 +42,7 @@ public static class AuthGate
         {
             string path = ctx.Request.Path.Value ?? "";
 
-            if ((HttpMethods.IsPost(ctx.Request.Method) && path.Equals("/api/events", StringComparison.OrdinalIgnoreCase)) ||
+            if ((HttpMethods.IsPost(ctx.Request.Method) && (path.Equals("/api/events", StringComparison.OrdinalIgnoreCase) || path.Equals("/api/activity", StringComparison.OrdinalIgnoreCase))) ||
                 MachinePathPrefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)) ||
                 PublicPaths.Any(p => path.Equals(p, StringComparison.OrdinalIgnoreCase)) ||
                 (PublicPrefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase)) && !path.Contains("..", StringComparison.Ordinal)))

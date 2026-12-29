@@ -68,9 +68,10 @@ test.describe('узкий экран', () => {
 });
 
 test('ошибка API — текстом, а не пустой таблицей', async ({ page }) => {
-  await login(page);
+  // Ошибка действует и на предзагрузку: проверяем холодную страницу без сохранённого списка.
   await page.route(url => url.pathname === '/api/inventory', route => route.fulfill({ status: 500, body: '' }));
   page.expectHttpError(500, '/api/inventory');
+  await login(page);
   await page.goto('/#/hosts');
   await expect(page.locator('.empty.error')).toHaveText('Ошибка сервера (500)');
 });

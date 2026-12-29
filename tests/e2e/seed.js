@@ -113,6 +113,16 @@ module.exports = async () => {
     await ok(await phone.post('/api/events', { data: { events: phoneEvents[name] } }), 'events ' + name);
     await phone.dispose();
   }
+  // Подготовленные числовые сводки имеют заявленную задержку обновления.
+  // Ждём реального фонового прохода после seed, а не изменяем серверный кэш тестовым API.
+  const deadline = Date.now() + 90000;
+  while (true) {
+    const overview = await ok(await admin.get('/api/overview?prepared=true'), 'prepared overview');
+    const catalog = await ok(await admin.get('/api/settings/app-kinds/seen?limit=50&q='), 'prepared catalog');
+    if (overview.last24h.segments >= F.segments.length && catalog.items.some(p => p.process === 'chrome')) break;
+    if (Date.now() > deadline) throw new Error('Prepared statistics/catalog did not include seeded data');
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
   await admin.dispose();
 
   // Сессии ролей — один вход на роль на весь прогон: у сервера лимит входов

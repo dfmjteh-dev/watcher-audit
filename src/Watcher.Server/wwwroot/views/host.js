@@ -173,7 +173,7 @@ function DeleteHost({ h }) {
 // строка «Парка» и отдельная страница конфига теперь вкладки одной страницы.
 export function HostPage({ name, tab, params, role, serverVersion, canExport, canManagePhones }) {
   const [reloadKey, setReloadKey] = useState(0);
-  const { data, error } = useApi('/api/inventory/' + encodeURIComponent(name), reloadKey, REFRESH.hosts);
+  const { data, error } = useApi('/api/inventory/' + encodeURIComponent(name) + '?prepared=true', reloadKey, REFRESH.hosts);
   // Пока карточка не загрузилась, платформа неизвестна — вкладки станции (как было).
   const android = data?.host.platform === 'android';
   // «Видео» у Android — только когда есть записи экрана (Этап 12+, по согласию);

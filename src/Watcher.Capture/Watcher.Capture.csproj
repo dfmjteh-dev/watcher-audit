@@ -60,4 +60,8 @@
 
   <ItemGroup><Compile Include="..\Shared\DiagnosticSink.cs" Link="Shared\DiagnosticSink.cs" /></ItemGroup>
   <ItemGroup><ProjectReference Include="..\Watcher.Uploader.Core\Watcher.Uploader.Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\CapturePolicy.cs" Link="Shared\CapturePolicy.cs" />
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Watcher.Capture.Tests" /></ItemGroup>
 </Project>

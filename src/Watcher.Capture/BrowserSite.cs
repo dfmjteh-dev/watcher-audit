@@ -19,7 +19,7 @@ namespace Watcher.Capture;
 // окне бывает дольше Timeout), результат — в кэше к следующему разу; только
 // вызов дольше HungAfter — браузер висит, пауза HungBackoff. Пока в адресной
 // строке фокус (там набирают адрес или поиск), её не читаем. Сохраняется
-// только домен (ActivityLog.SiteFromAddress).
+// домен и, по явному выбору в Activity, код страницы из закрытого списка.
 [SupportedOSPlatform("windows")]
 public sealed class BrowserSite : IDisposable
 {
@@ -46,12 +46,14 @@ public sealed class BrowserSite : IDisposable
     private IUIAutomationElement? _bar;
     private DateTime _notFoundAt;
 
-    private sealed class Request(long window, bool firefox)
+    private sealed class Request(long window, bool firefox, string? detail)
     {
         public readonly long Window = window;
         public readonly bool Firefox = firefox;
         public readonly ManualResetEventSlim Done = new(false);
+        public readonly string? Detail = detail;
         public string? Site;
+        public string? Page;
     }
 
     public BrowserSite()
@@ -115,15 +117,21 @@ public sealed class BrowserSite : IDisposable
     // не уложился в Timeout): домен неизвестен, а не «нет домена».
     public (bool Done, string? Site) Probe(ActiveWindowInfo w)
     {
-        if (w.Window == 0 || !IsBrowser(w.Process)) return (true, null);
+        var result = ProbeDetails(w, null);
+        return (result.Done, result.Site);
+    }
+
+    internal (bool Done, string? Site, string? Page) ProbeDetails(ActiveWindowInfo w, string? detail)
+    {
+        if (w.Window == 0 || !IsBrowser(w.Process)) return (true, null, null);
         Request req;
         lock (_lock)
         {
-            if (DateTime.UtcNow < _backoffUntil || _pending is not null) return (false, null);   // прошлый запрос ещё висит
-            _pending = req = new Request(w.Window, BrowserNames.IsGecko(w.Process));
+            if (DateTime.UtcNow < _backoffUntil || _pending is not null) return (false, null, null);   // прошлый запрос ещё висит
+            _pending = req = new Request(w.Window, BrowserNames.IsGecko(w.Process), detail);
         }
         _wake.Set();
-        return req.Done.Wait(Timeout) ? (true, req.Site) : (false, null);
+        return req.Done.Wait(Timeout) ? (true, req.Site, req.Page) : (false, null, null);
     }
 
     private void Loop()
@@ -137,7 +145,7 @@ public sealed class BrowserSite : IDisposable
             lock (_lock) req = _pending;
             if (req is null) continue;
             var started = DateTime.UtcNow;
-            try { req.Site = Read(req.Window, req.Firefox); }
+            try { req.Site = Read(req.Window, req.Firefox, req); }
             catch (Exception) { req.Site = null; ForgetBar(); }   // окно закрылось, браузер перезапустился
             lock (_lock)
             {
@@ -157,7 +165,7 @@ public sealed class BrowserSite : IDisposable
         (_edit, _firefoxBar) = (edit, ff);
     }
 
-    private string? Read(long window, bool firefox)
+    private string? Read(long window, bool firefox, Request request)
     {
         if (window != _barWindow)
         {
@@ -177,7 +185,9 @@ public sealed class BrowserSite : IDisposable
         }
         if (_bar.GetCurrentPropertyValue(Uia.HasKeyboardFocusPropertyId, out var focus) == 0 && focus is true) return null;
         Check(_bar.GetCurrentPropertyValue(Uia.ValueValuePropertyId, out var value));
-        return ActivityLog.SiteFromAddress(value as string);
+        string? site = ActivityLog.SiteFromAddress(value as string);
+        request.Page = ActivityPage.Classify(value as string, site, request.Detail);
+        return site;
     }
 
     private void ForgetBar()

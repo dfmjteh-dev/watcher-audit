@@ -9,7 +9,7 @@ namespace Watcher.Server;
 // Site — домен активной вкладки браузера (агенты с 0.14.3), см. AppKinds.
 public sealed record ActivityEntry(double OffsetSec, string? Process, string? Title, string? Site = null);
 
-public sealed record ActivityRow(long SegmentId, string Host, string? SessionUser, DateTime Ts, double OffsetSec, string? Process, string? Title, string? Site = null);
+public sealed record ActivityRow(long? SegmentId, string Host, string? SessionUser, DateTime Ts, double OffsetSec, string? Process, string? Title, string? Site = null, DateTime? EndUtc = null);
 
 public sealed partial class Db
 {
@@ -108,10 +108,11 @@ WHERE a.segment_id = $id ORDER BY a.offset_sec, a.id";
         if (host is not null) { where.Add("a.host = $h"); cmd.Parameters.AddWithValue("$h", host); }
         if (from is not null) { where.Add("a.ts >= $from"); cmd.Parameters.AddWithValue("$from", from.Value.ToString("o")); }
         if (to is not null) { where.Add("a.ts < $to"); cmd.Parameters.AddWithValue("$to", to.Value.ToString("o")); }
-        if (sessionUser is not null) { where.Add("s.session_user = $su"); cmd.Parameters.AddWithValue("$su", sessionUser); }
+        if (sessionUser is not null) { where.Add("a.session_user = $su"); cmd.Parameters.AddWithValue("$su", sessionUser); }
         if (!string.IsNullOrWhiteSpace(query))
         {
-            where.Add("a.search LIKE $q ESCAPE '\\'");
+            c.CreateFunction("fold_case", (string value) => value.ToLowerInvariant(), isDeterministic: true);
+            where.Add("COALESCE(a.search, fold_case(a.process || char(10) || IFNULL(a.title, '') || char(10) || IFNULL(a.site, ''))) LIKE $q ESCAPE '\\'");
             string q = query.Trim().ToLowerInvariant();
             cmd.Parameters.AddWithValue("$q", "%" + q.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
         }
@@ -123,8 +124,8 @@ WHERE a.segment_id = $id ORDER BY a.offset_sec, a.id";
         }
         string whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
         cmd.CommandText = $@"
-SELECT a.segment_id, a.host, s.session_user, a.ts, a.offset_sec, a.process, a.title, a.site
-FROM segment_activity a JOIN segments s ON s.id = a.segment_id {joinSql} {whereSql}
+SELECT a.segment_id, a.host, a.session_user, a.ts, a.offset_sec, a.process, a.title, a.site, a.ended_at
+FROM foreground_windows a {joinSql} {whereSql}
 ORDER BY a.ts DESC, a.id DESC LIMIT $lim OFFSET $off";
         cmd.Parameters.AddWithValue("$lim", limit);
         cmd.Parameters.AddWithValue("$off", offset);
@@ -137,7 +138,11 @@ ORDER BY a.ts DESC, a.id DESC LIMIT $lim OFFSET $off";
         using var c = Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = @"
-SELECT MIN(process), COUNT(*), MAX(site IS NOT NULL) FROM segment_activity WHERE ts >= $since AND process IS NOT NULL AND process <> ''
+SELECT MIN(process), COUNT(*), MAX(site IS NOT NULL) FROM (
+    SELECT process, site FROM segment_activity WHERE ts >= $since AND process IS NOT NULL AND process <> ''
+    UNION ALL
+    SELECT process, site FROM activity_intervals WHERE started_at >= $since
+)
 GROUP BY process COLLATE NOCASE ORDER BY COUNT(*) DESC, MIN(process) COLLATE NOCASE LIMIT $lim";
         cmd.Parameters.AddWithValue("$since", DateTime.UtcNow.AddDays(-days).ToString("o"));
         cmd.Parameters.AddWithValue("$lim", limit);
@@ -153,10 +158,10 @@ GROUP BY process COLLATE NOCASE ORDER BY COUNT(*) DESC, MIN(process) COLLATE NOC
         using var r = cmd.ExecuteReader();
         while (r.Read())
             list.Add(new ActivityRow(
-                r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                r.IsDBNull(0) ? null : r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
                 DateTime.Parse(r.GetString(3), null, System.Globalization.DateTimeStyles.RoundtripKind),
                 r.GetDouble(4), r.IsDBNull(5) ? null : r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6),
-                r.IsDBNull(7) ? null : r.GetString(7)));
+                r.IsDBNull(7) ? null : r.GetString(7), r.FieldCount > 8 && !r.IsDBNull(8) ? ParseUtc(r.GetString(8)) : null));
         return list;
     }
 }

@@ -47,6 +47,15 @@ public class RetentionTests : IDisposable
         { DiskSpace = () => disk };
 
     [Fact]
+    public void TerminalRetentionInvalidatesPreparedInventory()
+    {
+        InsertTerminalInput(DateTime.UtcNow.AddDays(-10));
+        Assert.Single(_db.Inventory(prepared: true));
+        MakeService(retentionDays: 5, retentionMaxBytes: 0).RunOnce();
+        Assert.Empty(_db.Inventory(prepared: true));
+    }
+
+    [Fact]
     public void RetentionDays_zero_disables_age_based_pruning()
     {
         InsertSegment(DateTime.UtcNow.AddYears(-5));

@@ -45,6 +45,30 @@ SSH? Watcher answers these questions from a recording, not from guesswork.
 | 🛡 **Agent protection & updates** | Signed agent updates rolled out per group with automatic rollback, tamper-resistant service, diagnostic archives on request. |
 | 📦 **Supply chain** | Releases built in CI, `SHA256SUMS` signed keyless with Sigstore cosign, SBOMs for NuGet packages and the server image, Trivy gate. |
 
+## Windows activity without video (preview)
+
+Enable Session input counters (`inputCounters`, disabled by default) for
+per-batch mouse clicks, key presses and estimated mouse movement time in
+the Session input report and CSV. No key codes or pointer coordinates are stored.
+
+Optional host or group settings add session input recency (`inputSummary`)
+and a sanitized path breakdown by domain (`siteDetail`, full mode only).
+Both default to off or domain only. Recency does not measure work time.
+See [configuration](docs/configuration.md).
+
+Upgrade the server first, then the Windows agents. In a host or group configuration,
+choose **Windows screen mode → Activity without video**. Wait for every session to
+acknowledge the new revision. Offline stations may still use the previous policy.
+Host settings override group settings. Existing deployments default to video.
+
+Choose `full` for the process, window title and available browser domain, `process`
+for application names only, or `off` to skip window tracking. With activity-only
+mode and `off`, neither windows nor video are collected. Terminal auditing remains
+independent. Previously queued video can still arrive after the switch.
+Check the [policy and upgrade instructions](docs/configuration.md) before downgrading.
+
+![Windows activity-only policy inherited from a group](docs/images/activity-en.png)
+
 ## Screenshots
 
 | | |

@@ -134,7 +134,11 @@ CREATE INDEX ix_terminal_sessions_parent ON terminal_sessions(parent_id) WHERE p
         tx.Commit();
     }
 
-    public void DeleteTerminalSessionRow(long id) => DeleteRow("terminal_sessions", id);
+    public void DeleteTerminalSessionRow(long id)
+    {
+        DeleteRow("terminal_sessions", id);
+        InvalidateInventoryFacts();
+    }
 
     // Записи вывода, привязанные к удаляемой записи ввода, снова показываются
     // в списке сами по себе (иначе пропали бы вместе с ней).

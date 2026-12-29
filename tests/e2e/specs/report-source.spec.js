@@ -4,7 +4,7 @@ const from=new Date(Date.now()-86400000).toISOString().slice(0,10),to=new Date()
 test('Отчёты: пользователь, программа, источники и возврат сохраняют период и фильтры',async({page})=>{
   await login(page);
   await page.goto('/#/reports?t=users&from='+from+'&to='+to+'&workHours=false');
-  const users=page.locator('.panel').filter({has:page.getByRole('heading',{name:'Самые активные пользователи',exact:true})});
+  const users=page.locator('.panel').filter({has:page.getByRole('heading',{name:'Наблюдение по учёткам',exact:true})});
   await users.getByRole('link',{name:'ivan',exact:true}).first().click();
   await expect(page).toHaveURL(/host=/);await expect(page).toHaveURL(/user=ivan/);await expect(page).toHaveURL(new RegExp('from='+from));
   const apps=page.locator('.panel').filter({has:page.getByRole('heading',{name:'Самые используемые приложения',exact:true})});
@@ -35,4 +35,20 @@ test('Отчёт открывает заданный сегмент, а отсу
   await expect(page.locator('.player video:not(.preload)')).toHaveAttribute('src',new RegExp('^/api/segments/'+ordered[2].id+'/video'));
   await page.goto('/#/hosts/buh-01/video?t='+encodeURIComponent(ordered[0].startedAt)+'&segment=999999999&offset=0');
   await expect(page.getByRole('status')).toContainText('Исходная запись недоступна или удалена');
+});
+
+test('интервал без видео не создаёт ссылку и не запрашивает запись', async ({ page }) => {
+  await login(page);
+  const hits = [];
+  page.on('request', r => { if (r.url().includes('/api/segments')) hits.push(r.url()); });
+  const startUtc = from + 'T10:00:00Z', endUtc = from + 'T10:00:20Z';
+  await page.route('**/api/reports/source?*', r => r.fulfill({ json: {
+    timeZone: 'UTC', readAt: endUtc, pending: 0, items: [{ id: -1, segmentId: null, videoOffset: null,
+      host: 'kassa-01', user: 'test', process: 'editor', included: true, seconds: 20,
+      startUtc, endUtc, intervals: [{ startUtc, endUtc, seconds: 20 }] }],
+  } }));
+  await page.goto('/#/reports?t=source&kind=windows&from=' + from + '&to=' + to);
+  await expect(page.getByText('Без видео', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Открыть запись' })).toHaveCount(0);
+  expect(hits).toEqual([]);
 });

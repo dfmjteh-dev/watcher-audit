@@ -20,7 +20,9 @@ public sealed partial class Db
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
+            // WAL позволяет читать параллельно с записью; общий кэш добавляет
+            // блокировки таблиц и связывает задержки независимых соединений.
+            Cache = SqliteCacheMode.Private,
         }.ToString();
         Init();
     }
@@ -78,6 +80,13 @@ public sealed partial class Db
         new(31, "agent-diagnostic-archives", AgentDiagnosticArchives),
         new(32, "agent-version-core", AgentVersionCore),
         new(33, "transcript-origins", TranscriptOriginsMigration),
+        new(34, "capture-policy-revision", CapturePolicyRevision),
+        new(35, "activity-batches", ActivityTables),
+        new(36, "observation-sources", ObservationSources),
+        new(37, "activity-capabilities", ActivityCapabilities),
+        new(38, "activity-details", ActivityDetails),
+        new(39, "site-report-paths", SiteReportPaths),
+        new(40, "session-input-counters", SessionInputCounters),
     ];
 
     // Миграция 9: «motion 0,52%» от Windows-агентов до 0.13 (процент по языку

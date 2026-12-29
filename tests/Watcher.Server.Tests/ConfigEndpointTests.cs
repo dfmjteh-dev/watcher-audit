@@ -231,4 +231,151 @@ public class ConfigEndpointTests : IDisposable
         Assert.Equal(1, body.GetProperty("configVersion").GetInt32());
         Assert.Equal(30, body.GetProperty("config").GetProperty("crf").GetInt32());
     }
+
+    [Fact]
+    public async Task CapturePolicySeparatesDeliveryFromApplicationAndRejectsLegacyAssignment()
+    {
+        var db = _factory.Services.GetRequiredService<Db>();
+        const string host = "policy-pc";
+        var old = await _anon.PostAsJsonAsync("/api/heartbeat", new { host, version = "1.0.0" });
+        var legacy = await old.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, legacy.GetProperty("capturePolicy").ValueKind);
+        long id = db.Inventory(onlyName: host).Single().Id!.Value;
+        long group = await CreateGroupAsync("policy-group");
+        db.SetHostGroup(id, group);
+        var url = $"/api/groups/{group}/config";
+        var hostUrl = $"/api/fleet/{id}/config";
+        foreach (var target in new[] { url, hostUrl })
+        {
+            Assert.Equal(HttpStatusCode.Conflict, (await _authed.PutAsJsonAsync(target, new { config = new { captureMode = "activity" } })).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await _authed.PutAsJsonAsync(target, new { config = new { captureMode = "unknown" } })).StatusCode);
+        }
+        var initial = db.GetEffectiveConfig(host)!;
+        Assert.Equal("default", initial.ModeSource);
+        Assert.Equal("video", CapturePolicy.Create(initial.PolicyRevision, JsonSerializer.Deserialize<JsonElement>(initial.ConfigJson)).Mode);
+        db.InsertUser("policy-op", UserAuth.HashPassword("operator-password-123"), "operator");
+        using var op = _factory.CreateClient();
+        op.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");
+        (await op.PostAsJsonAsync("/api/login", new { username = "policy-op", password = "operator-password-123" })).EnsureSuccessStatusCode();
+        (await op.PutAsJsonAsync(url, new { config = new { captureMode = "video", activity = "off" } })).EnsureSuccessStatusCode();
+        Assert.Equal(1, db.CountAudit("policy-op", "group.config.set", null, null));
+        var inherited = db.GetEffectiveConfig(host)!;
+        Assert.Equal("group", inherited.ModeSource);
+        Assert.True(inherited.PolicyRevision > initial.PolicyRevision);
+        (await op.PutAsJsonAsync(hostUrl, new { config = new { captureMode = "video", activity = "process" } })).EnsureSuccessStatusCode();
+        Assert.Equal("host", db.GetEffectiveConfig(host)!.ModeSource);
+        Assert.Equal(1, db.CountAudit("policy-op", "host.config.set", null, null));
+        var response = await _anon.PostAsJsonAsync("/api/heartbeat", new { host, capturePolicyVersion = 1 });
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        long revision = body.GetProperty("capturePolicy").GetProperty("revision").GetInt64();
+        Assert.Equal("video", body.GetProperty("capturePolicy").GetProperty("mode").GetString());
+        string? configHash = body.GetProperty("configHash").GetString();
+        foreach (long policyRevision in new[] { revision - 1, revision })
+        {
+            var captures = new[] { new { user = "test", captureMode = "video", policyRevision, configHash, at = DateTime.UtcNow } };
+            (await _anon.PostAsJsonAsync("/api/heartbeat", new { host, configHash, capturePolicyVersion = 1, captures })).EnsureSuccessStatusCode();
+            var state = await op.GetFromJsonAsync<JsonElement>(hostUrl + "-status");
+            Assert.Equal(policyRevision == revision, state.GetProperty("captures")[0].GetProperty("policyApplied").GetBoolean());
+        }
+        db.ClearHostConfig(id);
+        var cleared = db.GetEffectiveConfig(host)!;
+        Assert.True(cleared.PolicyRevision > revision);
+        Assert.Equal("group", cleared.ModeSource);
+        db.SetHostGroup(id, null);
+        Assert.True(db.GetEffectiveConfig(host)!.PolicyRevision > cleared.PolicyRevision);
+    }
+
+    [Fact]
+    public async Task UnsupportedGroupRejectsMovesDowngradeAndEnrollmentWithoutConsumingToken()
+    {
+        var db = _factory.Services.GetRequiredService<Db>();
+        long group = await CreateGroupAsync("pending-activity");
+        (await _authed.PutAsJsonAsync($"/api/groups/{group}/config", new { config = new { captureMode = "activity", activity = "off" } })).EnsureSuccessStatusCode();
+        db.EnsureHostExists("legacy");
+        long id = db.Inventory(onlyName: "legacy").Single().Id!.Value;
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.PatchAsync($"/api/fleet/{id}", JsonContent.Create(new { groupId = group }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.PostAsJsonAsync("/api/fleet/assign-group", new { groupId = group, hostIds = new[] { id } })).StatusCode);
+        Assert.Null(db.HostGroup(id));
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.PutAsJsonAsync($"/api/groups/{group}/agent-version", new { version = "1.0.0" })).StatusCode);
+        long token = db.InsertEnrollToken("test", "token-hash", group, DateTime.UtcNow.AddHours(1), 1, "admin");
+        Assert.Equal(EnrollOutcome.UnsupportedPolicy, db.Enroll("token-hash", "unready", AgentAuth.KindVideo, "hash", null, DateTime.UtcNow).Outcome);
+        Assert.Equal(0, db.EnrollTokenById(token)!.Uses);
+        Assert.Null(db.GetEffectiveConfig("unready"));
+        var enrolled = db.Enroll("token-hash", "unready", AgentAuth.KindVideo, "hash", null, DateTime.UtcNow, windowsActivity: true);
+        Assert.Equal(EnrollOutcome.Ok, enrolled.Outcome);
+        id = enrolled.Credential!.HostId;
+        Assert.Equal(HttpStatusCode.Conflict, (await _anon.PostAsJsonAsync("/api/heartbeat", new { host = "unready", version = "1.0.0" })).StatusCode);
+        db.SetHostConfig(id, """{"captureMode":"video"}""");
+        var effective = db.GetEffectiveConfig("unready")!;
+        Assert.Equal("host", effective.ModeSource);
+        var config = JsonSerializer.Deserialize<JsonElement>(effective.ConfigJson);
+        Assert.Equal("video", config.GetProperty("captureMode").GetString());
+        Assert.Equal("off", config.GetProperty("activity").GetString());
+    }
+
+    [Fact]
+    public async Task ActivityRequiresAllFreshSessionsAndRejectsLegacyRollback()
+    {
+        var db = _factory.Services.GetRequiredService<Db>();
+        var group = await CreateGroupAsync("windows");
+        var target = await CreateGroupAsync("activity");
+        const string host = "win-11";
+        db.InsertEnrollToken("test", AgentAuth.Hash("enroll-test"), group, DateTime.UtcNow.AddHours(1), 1, "admin");
+        var enrollment = await _anon.PostAsJsonAsync("/api/enroll", new { host, token = "enroll-test", kind = "video" });
+        var secret = (await enrollment.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("secret").GetString();
+        using var agent = _factory.CreateClient();
+        agent.DefaultRequestHeaders.Authorization = new("Bearer", secret);
+        long id = db.Inventory(onlyName: host).Single().Id!.Value;
+        string hostUrl = $"/api/fleet/{id}/config";
+        string groupUrl = $"/api/groups/{group}/config";
+        var activity = new { config = new { captureMode = "activity", activity = "full" } };
+        async Task Beat(int? support = 1, long offset = 0, int age = 0, string? platform = null)
+        {
+            var cfg = db.GetEffectiveConfig(host)!;
+            var configHash = Db.ConfigHash(cfg.ConfigJson);
+            var mode = CapturePolicy.Create(cfg.PolicyRevision, JsonSerializer.Deserialize<JsonElement>(cfg.ConfigJson)).Mode;
+            var captures = new[] {
+                new CaptureReport("a", configHash, false, DateTime.UtcNow, cfg.PolicyRevision, mode),
+                new CaptureReport("b", configHash, false, DateTime.UtcNow.AddMinutes(-age), cfg.PolicyRevision + offset, mode)
+            };
+            (await agent.PostAsJsonAsync("/api/heartbeat", new
+            {
+                host,
+                configHash,
+                captures,
+                platform,
+                capturePolicyVersion = 1,
+                windowsActivityVersion = support
+            })).EnsureSuccessStatusCode();
+        }
+        foreach (var invalid in new Func<Task>[] { () => Beat(null), () => Beat(offset: -1), () => Beat(age: 6), () => Beat(platform: "linux-deb") })
+        {
+            await invalid();
+            Assert.Equal(HttpStatusCode.Conflict, (await _authed.PutAsJsonAsync(hostUrl, activity)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await _authed.PutAsJsonAsync(groupUrl, activity)).StatusCode);
+        }
+        await Beat();
+        (await _authed.PutAsJsonAsync(hostUrl, activity)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.PutAsJsonAsync(groupUrl, activity)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.PutAsJsonAsync($"/api/groups/{group}/agent-version", new { version = "1.0.0" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await agent.PostAsJsonAsync("/api/heartbeat", new { host, capturePolicyVersion = 1 })).StatusCode);
+        await Beat();
+        (await _authed.PutAsJsonAsync(groupUrl, activity)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.DeleteAsync(hostUrl)).StatusCode);
+        await Beat();
+        (await _authed.DeleteAsync(hostUrl)).EnsureSuccessStatusCode();
+        Assert.Equal("group", db.GetEffectiveConfig(host)!.ModeSource);
+        (await _authed.PutAsJsonAsync($"/api/groups/{target}/config", activity)).EnsureSuccessStatusCode();
+        db.EnsureHostExists("old");
+        long old = db.Inventory(onlyName: "old").Single().Id!.Value;
+        await Beat();
+        Assert.Equal(HttpStatusCode.Conflict, (await _authed.PostAsJsonAsync("/api/fleet/assign-group",
+            new { groupId = target, hostIds = new[] { id, old } })).StatusCode);
+        Assert.Equal(group, db.HostGroup(id)!.Value.Id);
+        (await _authed.PatchAsync($"/api/fleet/{id}", JsonContent.Create(new { groupId = target }))).EnsureSuccessStatusCode();
+        (await _authed.PutAsJsonAsync(hostUrl, new { config = new { captureMode = "video" } })).EnsureSuccessStatusCode();
+        Assert.False(db.ActivityReady(id, false));
+        await Beat();
+        Assert.True(db.ActivityReady(id, false));
+    }
 }

@@ -121,6 +121,7 @@ public sealed class RecordingPolicy
         string host = site.ToLowerInvariant();
         int colon = host.LastIndexOf(':');
         if (colon > 0 && host.IndexOf(']') < colon) host = host[..colon];   // порт не важен
+        host = CanonicalSite(host);
         foreach (var rule in rules)
             if (host == rule || host.EndsWith("." + rule, StringComparison.Ordinal))
                 return true;
@@ -139,7 +140,16 @@ public sealed class RecordingPolicy
         if (s.StartsWith("www.", StringComparison.Ordinal)) s = s[4..];
         int colon = s.LastIndexOf(':');
         if (colon > 0) s = s[..colon];
-        return s;
+        return CanonicalSite(s);
+    }
+
+    // Одно и то же исключение должно работать с Unicode и Punycode.
+    private static string CanonicalSite(string host)
+    {
+        host = host.TrimEnd('.');
+        if (host.All(char.IsAscii)) return host;
+        try { return new System.Globalization.IdnMapping().GetAscii(host).TrimEnd('.').ToLowerInvariant(); }
+        catch (ArgumentException) { return host; }
     }
 
     private static bool MatchesProcess(string? proc, List<string> rules)

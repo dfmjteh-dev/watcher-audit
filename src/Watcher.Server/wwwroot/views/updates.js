@@ -21,16 +21,6 @@ export const VERSION_STATE = {
   unknown: ['—', ''],
 };
 
-// fetch с FormData: api() шлёт только JSON. X-Requested-With — тот же CSRF-заслон (A2).
-async function uploadPackage(form) {
-  const r = await fetch('/api/agent-packages', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: form });
-  const text = await r.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (!r.ok) throw new HttpError(r.status, data);
-  return data;
-}
-
 function UploadForm({ onDone, disabled }) {
   const [platform, setPlatform] = useState('windows-msi');
   const [version, setVersion] = useState('');
@@ -47,7 +37,7 @@ function UploadForm({ onDone, disabled }) {
     fd.append('file', file);
     setStatus(t('загрузка…'));
     try {
-      const r = await uploadPackage(fd);
+      const r = await api('/api/agent-packages', { method: 'POST', body: fd });
       setStatus(t('загружен, sha256 {0}…', r.sha256.slice(0, 16)));
       setVersion(''); setSignature(''); setFile(null); e.target.reset();
       onDone();

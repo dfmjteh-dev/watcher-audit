@@ -18,14 +18,14 @@ export const KINDS = [
 export const kindLabel = id => (KINDS.find(k => k[0] === id) || [id, id])[1];
 
 export function AppKindsView() {
-  const [reloadKey, setReloadKey] = useState(0);
-  const { data: config, error } = useApi('/api/settings/app-kinds?seen=false', reloadKey);
+  const [saved, setSaved] = useState(null);
+  const { data: config, error } = useApi('/api/settings/app-kinds?seen=false');
   const [edits, setEdits] = useState(null);
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
   const [catalogKey, setCatalogKey] = useState(0);
   useEffect(() => { const timer = setTimeout(() => setQuery(filter), 400); return () => clearTimeout(timer); }, [filter]);
-  const catalog = useCursorApi('/api/settings/app-kinds/seen?limit=50&q=' + encodeURIComponent(query), reloadKey + ':' + catalogKey);
+  const catalog = useCursorApi('/api/settings/app-kinds/seen?limit=50&q=' + encodeURIComponent(query), catalogKey);
   const data = config && { ...config, seen: catalog.data || [] };
   const [added, setAdded] = useState('');
   const [saving, setSaving] = useState(false);
@@ -68,13 +68,16 @@ export function AppKindsView() {
     setFilter(p);
     setAdded('');
   };
-  const changed = JSON.stringify(edits) !== JSON.stringify(data.overrides);
+  const changed = JSON.stringify(edits) !== JSON.stringify(saved ?? data.overrides);
   const save = async () => {
     setSaving(true); setMsg(null);
     try {
-      await api('/api/settings/app-kinds', { method: 'PUT', body: { overrides: edits } });
+      const result = await api('/api/settings/app-kinds', { method: 'PUT', body: { overrides: edits } });
       setMsg({ ok: true, text: t('Сохранено — отчёты и подсказки пересчитаются по новым типам, в том числе за прошлые дни.') });
-      setReloadKey(k => k + 1);
+      // PUT возвращает нормализованные настройки. Правки, начатые после
+      // отправки, остаются в форме для следующего сохранения.
+      setSaved(result.overrides);
+      setEdits(current => current === edits ? result.overrides : current);
     } catch (e) {
       setMsg({ ok: false, text: ts(e.body?.error) || t('Не удалось сохранить') });
     } finally { setSaving(false); }
@@ -113,6 +116,6 @@ export function AppKindsView() {
         <div class="spacer"></div>
         <button class="primary" disabled=${!changed || saving} onClick=${save}>${saving ? t('Сохраняю…') : t('Сохранить')}</button>
       </div>
-      ${msg && html`<div class=${msg.ok ? 'hint ok-text' : 'hint error'}>${msg.text}</div>`}
+      ${msg && (!msg.ok || !changed) && html`<div class=${msg.ok ? 'hint ok-text' : 'hint error'}>${msg.text}</div>`}
     </div>`;
 }

@@ -17,13 +17,21 @@ public sealed partial class Db
     internal static readonly TimeSpan FullRecompute = TimeSpan.FromMinutes(10);
 
     private readonly object _totalsLock = new();
+    private long _totalsVersion;
     private Dictionary<string, HostRecordTotals>? _segTotals;
     private long _segTotalsMaxId;
     private DateTime _segTotalsAt;
 
     public void InvalidateHostTotals()
     {
-        lock (_totalsLock) _segTotals = null;
+        lock (_totalsLock)
+        {
+            _totalsVersion++;
+            _segTotals = null;
+            _preparedTranscodeStats = _transcodeStats = null;
+            _preparedAvgDaily = _avgDaily = null;
+        }
+        InvalidateInventoryFacts();
     }
 
     // using var _ = TotalsChange(); — сбросить кэш по выходе из метода, который
@@ -78,27 +86,85 @@ FROM segments WHERE id > $after AND id <= $to GROUP BY host";
         return map;
     }
 
+    internal void PrepareOverviewTotals()
+    {
+        bool totals, transcode, daily;
+        long version;
+        lock (_totalsLock)
+        {
+            version = _totalsVersion;
+            totals = _segTotals is null || DateTime.UtcNow - _segTotalsAt > TimeSpan.FromMinutes(5);
+            transcode = _preparedTranscodeStats is null || DateTime.UtcNow - _preparedTranscodeStats.Value.At > TimeSpan.FromSeconds(30);
+            daily = _preparedAvgDaily is null || DateTime.UtcNow - _preparedAvgDaily.Value.At > TimeSpan.FromMinutes(5);
+        }
+        if (totals)
+        {
+            using var c = Open();
+            using var q = c.CreateCommand();
+            q.CommandText = "SELECT COALESCE(MAX(id),0) FROM segments";
+            long maxId = Convert.ToInt64(q.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+            var map = Aggregate(c, maxId, 0);
+            lock (_totalsLock)
+                if (version == _totalsVersion) { _segTotals = map; _segTotalsMaxId = maxId; _segTotalsAt = DateTime.UtcNow; }
+        }
+        if (transcode)
+        {
+            var value = TranscodeStats();
+            lock (_totalsLock) if (version == _totalsVersion) _preparedTranscodeStats = (DateTime.UtcNow, value);
+        }
+        if (daily)
+        {
+            long value = BytesSince(DateTime.UtcNow.AddDays(-7)) / 7;
+            lock (_totalsLock) if (version == _totalsVersion) _preparedAvgDaily = (DateTime.UtcNow, value);
+        }
+    }
+
     // Цифры «Обзора», которым не нужна точность до секунды, а считаются они полным
     // проходом по segments: статистика пережатия — раз в минуту, средний суточный
     // прирост за 7 дней — раз в 10 минут (страница обновляется раз в 15 с).
     private (DateTime At, TranscodeStats Value)? _transcodeStats;
     private (DateTime At, long Value)? _avgDaily;
 
-    public TranscodeStats CachedTranscodeStats()
+    private (DateTime At, TranscodeStats Value)? _preparedTranscodeStats;
+    private (DateTime At, long Value)? _preparedAvgDaily;
+
+    public TranscodeStats PreparedTranscodeStats()
     {
         lock (_totalsLock)
+            if (_preparedTranscodeStats is { } p && DateTime.UtcNow - p.At < TimeSpan.FromMinutes(1)) return p.Value;
+        return CachedTranscodeStats();
+    }
+
+    public long PreparedAvgDailyBytes()
+    {
+        lock (_totalsLock)
+            if (_preparedAvgDaily is { } p && DateTime.UtcNow - p.At < FullRecompute) return p.Value;
+        return CachedAvgDailyBytes();
+    }
+
+    public TranscodeStats CachedTranscodeStats()
+    {
+        long version;
+        lock (_totalsLock)
+        {
+            version = _totalsVersion;
             if (_transcodeStats is { } t && DateTime.UtcNow - t.At < TimeSpan.FromMinutes(1)) return t.Value;
+        }
         var v = TranscodeStats();
-        lock (_totalsLock) _transcodeStats = (DateTime.UtcNow, v);
+        lock (_totalsLock) if (version == _totalsVersion) _transcodeStats = (DateTime.UtcNow, v);
         return v;
     }
 
     public long CachedAvgDailyBytes()
     {
+        long version;
         lock (_totalsLock)
+        {
+            version = _totalsVersion;
             if (_avgDaily is { } t && DateTime.UtcNow - t.At < FullRecompute) return t.Value;
+        }
         long v = BytesSince(DateTime.UtcNow.AddDays(-7)) / 7;
-        lock (_totalsLock) _avgDaily = (DateTime.UtcNow, v);
+        lock (_totalsLock) if (version == _totalsVersion) _avgDaily = (DateTime.UtcNow, v);
         return v;
     }
 }

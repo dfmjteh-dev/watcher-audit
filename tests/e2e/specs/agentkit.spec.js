@@ -11,7 +11,7 @@ test('установка агентов: комплект, токен, скач�
   await login(page);
   // Пока комплекта нет — подсказка, как собрать.
   await page.goto('/#/settings/install');
-  await expect(page.locator('.panel')).toContainText('Комплекта ещё нет');
+  await expect(page.locator('.panel', { hasText: 'Комплекта ещё нет' })).toBeVisible();
   await expect(page.locator('.cmd pre')).toHaveText('sudo ./install-server.sh --rebuild-kit');
 
   const { token } = await page.evaluate(async () => (await fetch('/api/agents/enroll-tokens', {

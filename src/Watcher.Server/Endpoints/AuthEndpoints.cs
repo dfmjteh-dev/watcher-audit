@@ -100,7 +100,7 @@ public static class AuthEndpoints
             // PhoneManagement), поэтому в UI отдаём эффективное право.
             bool canManagePhones = (me?.CanManagePhones ?? false) || ctx.User.IsInRole("admin");
             // timeZone (0.14.4) — зона сервера: в ней UI показывает время и режет сутки.
-            return Results.Ok(new { username = ctx.User.Identity.Name, role = ctx.User.FindFirstValue(ClaimTypes.Role), version = AppVersion.Core(AppVersion.Current), authSource, canExport = me?.CanExport ?? false, canManagePhones, timeZone = ServerClock.ZoneId });
+            return Results.Ok(new { username = ctx.User.Identity.Name, role = ctx.User.FindFirstValue(ClaimTypes.Role), version = AppVersion.Core(AppVersion.Current), authSource, canExport = me?.CanExport ?? false, canManagePhones, cacheScope = me is null ? null : db.UiCacheScope(me), timeZone = ServerClock.ZoneId });
         });
 
         // Самообслуживание (Этап C2, roadmap-next.md) — доступно любой роли, не

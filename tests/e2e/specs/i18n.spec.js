@@ -24,7 +24,7 @@ const PAGES = [
   ['/#/settings/groups', 'Groups and configs'],
   ['/#/settings/users', 'What each role can do'],
   ['/#/settings/ldap', 'Connection'],
-  ['/#/settings/install', 'Kit'],
+  ['/#/settings/install', /Kit|No kit yet/],
   ['/#/settings/agents', 'Enrollment tokens'],
   ['/#/settings/apps', 'Programs'],
   ['/#/settings/updates', 'How to update agents'],
@@ -99,3 +99,25 @@ test('сообщения сервера — на языке интерфейса
   expect(r).toBe('unknown type “nonsense” for “chrome”');
   await page.evaluate(() => localStorage.removeItem('watcher.lang'));
 });
+
+for (const lang of ['ru', 'en']) {
+  test('настройки экрана и отчёт наблюдения · ' + lang, async ({page}, testInfo) => {
+    await login(page);
+    await page.evaluate(value => localStorage.setItem('watcher.lang', value), lang);
+    await page.reload();
+    const host = 'kassa-01';
+    const heartbeat = async fields => (await page.request.post('/api/heartbeat', {
+      data: {host, ip:'10.1.0.11', version:F.agentVersion, capturePolicyVersion:1, ...fields},
+    })).json();
+    const {configHash, capturePolicy} = await heartbeat({});
+    await heartbeat({configHash, captures:[{user:'test', recording:false, at:new Date().toISOString(),
+      configHash, captureMode:'video', policyRevision:capturePolicy.revision}]});
+    await page.goto('/#/hosts/kassa-01/config');
+    await expect(page.locator('.config-status')).toContainText(lang === 'ru' ? 'останутся в очереди' : 'stay in the queue');
+    await expect(page.locator('.config-status').first()).toBeVisible();
+    await page.screenshot({path:testInfo.outputPath('config-'+lang+'.png'),fullPage:true});
+    await page.goto('/#/reports');
+    await expect(page.locator('.reports')).toContainText(lang === 'ru' ? 'Период наблюдения' : 'Observation period');
+    await page.screenshot({path:testInfo.outputPath('reports-'+lang+'.png'),fullPage:true});
+  });
+}

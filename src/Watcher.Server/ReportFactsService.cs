@@ -12,7 +12,7 @@ public sealed class ReportFactsService : BackgroundService
 {
     // Формат фактов: поменяли расчёт (ReportFacts.Compute, AppKinds.Defaults) —
     // увеличить, при старте всё пересчитается.
-    public const int FactsVersion = 1;
+    public const int FactsVersion = 2;
     public const string StateKey = "report-facts-state";
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan StartDelay = TimeSpan.FromSeconds(20);
@@ -137,8 +137,9 @@ public sealed class ReportFactsService : BackgroundService
         // Смещение зоны в середине суток (переход на летнее время — ночью).
         var offset = TimeSpan.FromMinutes(ServerClock.OffsetMinutes(DateTime.SpecifyKind(local.AddHours(12), DateTimeKind.Utc)));
         var fromUtc = DateTime.SpecifyKind(local - offset, DateTimeKind.Utc);
+        if (_db.DirtyGeneration(host, day) is not long generation) return;
         var (segments, activity) = _db.ReportSourceForHostDay(host, fromUtc, fromUtc.AddDays(1));
         var facts = ReportFacts.Compute(segments, activity, local, local.AddDays(1), offset, map);
-        _db.ReplaceReportFacts(host, day, facts);
+        _db.ReplaceReportFacts(host, day, facts, generation);
     }
 }

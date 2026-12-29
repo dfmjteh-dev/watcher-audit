@@ -1,5 +1,5 @@
 import { html, useEffect, useMemo, useRef, useState } from '../lib.js';
-import { useApi } from '../api.js';
+import { api, useApi } from '../api.js';
 import { fmtDt, fmtTime, dayKey, startOfDay, addDays, addMonths } from '../format.js';
 import { ErrorBox, Field, Loading, usePaged } from './common.js';
 import { hostHref } from './hostlist.js';
@@ -38,6 +38,8 @@ function downloadCsv(name, header, rows) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+const sourceLabel = h => h.source === 'mixed' ? t('Оба источника') : h.source === 'activity' ? t('Без видео') : t('Видео');
 
 const Bar = ({ value, max }) => html`<span class="rbar" aria-hidden="true"><span style=${{ width: (max ? value / max * 100 : 0).toFixed(1) + '%' }}></span></span>`;
 
@@ -134,7 +136,7 @@ function Timeline({ data, range }) {
           <circle class="tl-dot" cx=${x(at)} cy=${y(cur.sec)} r="4" />`}
       </svg>
       ${cur && html`<div class="tl-tip" style=${{ left: tipLeft + 'px' }} aria-live="polite"><b>${cur.sec ? fmtHours(cur.sec) : t('нет активности')}</b><span>${pointLabel(cur, hourly)}</span></div>`}
-      <div class="small muted">${hourly ? t('Сумма активного времени всех хостов за каждый час; серым — выходные.') : t('Сумма активного времени всех хостов за каждый день; серым — выходные.')}</div>
+      <div class="small muted">${hourly ? t('Сумма времени наблюдения всех хостов за каждый час; серым — выходные.') : t('Сумма времени наблюдения всех хостов за каждый день; серым — выходные.')}</div>
       <details class="fold"><summary>${t('Таблицей')}</summary>
         <table class="responsive"><thead><tr><th>${hourly ? t('Час') : t('День')}</th><th>${t('Активно')}</th></tr></thead>
           <tbody>${points.filter(p => p.sec > 0).map(p => html`<tr key=${p.key}><td>${pointLabel(p, hourly)}</td><td>${fmtHours(p.sec)}</td></tr>`)}</tbody></table>
@@ -156,7 +158,7 @@ export function ReportsView({ params }) {
   const [work, setWork] = useState(params.get('workHours') === 'true');
   const [process, setProcess] = useState(params.get('process') || '');
   const { data: groups } = useApi('/api/groups');
-  const { data: inv } = useApi('/api/inventory');
+  const { data: inv } = useApi('/api/inventory?prepared=true');
 
   const query = new URLSearchParams({ from: range[0], to: range[1], workHours: String(work) });
   if (group) query.set('groupId', group);
@@ -173,20 +175,29 @@ export function ReportsView({ params }) {
   // Поле «Хост» — с задержкой, чтобы не запрашивать на каждую букву.
   useEffect(() => { const timer = setTimeout(() => setUrl('/api/reports/activity?' + query), 400); return () => clearTimeout(timer); }, [query.toString()]);
   const { data, error, loading } = useApi(url);
+  const [exportDenied, setExportDenied] = useState(null);
+  // При выгрузке заново проверяем доступ к группам, даже если на экране осталась старая сводка.
+  const exportRows = render => async () => {
+    try { render(await api('/api/reports/activity?' + query, { fresh: true })); }
+    catch (err) {
+      if (err.status === 401 || err.status === 403) setExportDenied(err);
+      alert(t('Не удалось обновить отчёт. CSV не создан.'));
+    }
+  };
   // Подсказки — последний полный список за период (сервер отдаёт его без фильтра по пользователю).
-  const [knownUsers, setKnownUsers] = useState([]);
-  useEffect(() => { if (data?.knownUsers) setKnownUsers(data.knownUsers); }, [data]);
+  const knownUsers = data?.knownUsers || [];
   const applyUser = v => setUser(v.trim());
   const pick = id => { setPreset(id); setRange(PRESETS.find(p => p[0] === id)[2]().map(iso)); };
   const days = useMemo(() => Math.round((new Date(range[1]) - new Date(range[0])) / 86400000) + 1, [range]);
+  if (exportDenied) return html`<${ErrorBox} error=${exportDenied} />`;
   const fname = kind => `watcher-${kind}-${range[0]}_${range[1]}${work ? '-work' : ''}.csv`;
 
   return html`
     <h2 class="page-title">${t('Отчёты')}</h2>
-    <div class="page-sub">${t('Активное время — пока на экране было движение. Дни и часы — по времени сервера')}${data?.timeZone ? ` (${data.timeZone})` : ''}.
+    <div class="page-sub">${t('Наблюдение учитывает интервалы с видео и без него. Дни и часы — по времени сервера')}${data?.timeZone ? ` (${data.timeZone})` : ''}.
       ${data && html` ${data.computedAt ? t('Данные на {0}, обновляются раз в 10 минут', fmtTime(new Date(data.computedAt).getTime()).slice(0, 5)) : t('Данные готовятся')}${data.pending > 0 ? t(' · идёт пересчёт: осталось {0} хост-суток', data.pending) : ''}.`}</div>
     <div class="hint">${t('Время записи и интервалы активного окна не доказывают работу человека. Покрытие неизвестно; отсутствие данных не означает простой.')}</div>
-    <details class="panel"><summary>${t('Как считаются показатели')}</summary><p>${t('Записи объединяются отдельно на каждом хосте. Параллельные хосты суммируются. Интервалы активного окна суммируются по сессиям в шкале записанного видео; это другой показатель.')}</p><p>${t('Учётки различаются по хосту и имени сессии; SID не собирается. Программа определяется именем процесса, а не подписью бинарного файла.')}</p><p>${t('Сводка пересчитывается асинхронно. В зонах с переходами часов переходные сутки могут быть неточными; исходные интервалы показывают UTC и зону сервера.')}</p></details>
+    <details class="panel"><summary>${t('Как считаются показатели')}</summary><p>${t('Наблюдение объединяет интервалы видео и наблюдения без видео на каждом хосте. Время окон суммируется по сеансам и может превышать время наблюдения.')}</p><p>${t('Учётки различаются по хосту и имени сессии; SID не собирается. Программа определяется именем процесса, а не подписью бинарного файла.')}</p><p>${t('Сводка пересчитывается асинхронно. В зонах с переходами часов переходные сутки могут быть неточными; исходные интервалы показывают UTC и зону сервера.')}</p></details>
     <div class="filters">
       <${Field} label=${t('Период')}>
         <div class="seg">${PRESETS.map(([id, l]) => html`<button type="button" key=${id} class=${preset === id ? 'current' : ''} onClick=${() => pick(id)}>${l}</button>`)}</div>
@@ -216,19 +227,19 @@ export function ReportsView({ params }) {
     <div class="tabs">${[...TABS,['source',t('Исходные интервалы')]].map(([id, l]) => html`<a key=${id} href=${link({t:id})} class=${tab === id ? 'current' : ''} onClick=${e => { e.preventDefault(); setTab(id); }}>${l}</a>`)}</div>
     ${error ? html`<${ErrorBox} error=${error} />` : !data ? html`<${Loading} />` : html`
       <div class=${loading ? 'reports loading' : 'reports'}>
-        ${process && html`<div class="hint">${t('Фильтр программы применяется к интервалам активного окна; время записи хоста и учётки показано отдельно.')}</div>`}
+        ${process && html`<div class="hint">${t('Фильтр программы применяется к интервалам активного окна; время наблюдения показано отдельно.')}</div>`}
         ${data.accountsTruncated && html`<div class="hint">${t('Список учёток ограничен; уточните хост или период.')}</div>`}
         ${tab === 'source' && html`<${ReportSourceTab} query=${query.toString()} kind=${params.get('kind') || (process ? 'windows' : 'records')} link=${link} />`}
-        ${tab === 'activity' && html`<${ActivityTab} data=${data} days=${days} range=${range} link=${link} csv=${() => downloadCsv(fname('activity'),
-          [t('Хост'), t('Активно, ч'), t('Дней с активностью'), t('В среднем за день, ч'), t('Последняя активность')],
-          data.hosts.map(h => [h.host, (h.activeSec / 3600).toFixed(2), h.activeDays, (h.activeSec / 3600 / Math.max(1, h.activeDays)).toFixed(2), fmtDt(h.lastActive)]))} />`}
-        ${tab === 'apps' && html`<${AppsTab} data=${data} link=${link} csv=${() => downloadCsv(fname('apps'),
+        ${tab === 'activity' && html`<${ActivityTab} data=${data} days=${days} range=${range} link=${link} csv=${exportRows(data => downloadCsv(fname('activity'),
+          [t('Хост'), t('Источник'), t('Начало наблюдения'), t('Наблюдение, с'), t('Видео, с'), t('Окна, с'), t('Дней с активностью'), t('В среднем за день, ч'), t('Последняя активность')],
+          data.hosts.map(h => [h.host, sourceLabel(h), fmtDt(h.firstObserved), h.observedSec, h.videoSec, h.windowSec, h.activeDays, (h.observedSec / 3600 / Math.max(1, h.activeDays)).toFixed(2), fmtDt(h.lastActive)])))} />`}
+        ${tab === 'apps' && html`<${AppsTab} data=${data} link=${link} csv=${exportRows(data => downloadCsv(fname('apps'),
           [t('Программа'), t('Время, ч'), t('Хостов'), t('Учёток')],
-          data.apps.map(a => [a.process, (a.seconds / 3600).toFixed(2), a.hosts, a.accounts ?? a.users]))} />`}
-        ${tab === 'subjects' && html`<${SubjectsTab} data=${data} fname=${fname} />`}
-        ${tab === 'users' && html`<${UsersTab} data=${{...data,users:data.accounts || data.users}} link=${link} csv=${() => downloadCsv(fname('users'),
-          [t('Пользователь'), t('Активно, ч'), t('Хостов'), t('Основные хосты'), t('Сегментов'), t('Основные программы')],
-          (data.accounts || data.users).map(u => [u.user, (u.activeSec / 3600).toFixed(2), u.hosts, u.topHosts.join(', '), u.segments, u.topApps.map(a => a.process).join(', ')]))} />`}
+          data.apps.map(a => [a.process, (a.seconds / 3600).toFixed(2), a.hosts, a.accounts ?? a.users])))} />`}
+        ${tab === 'subjects' && html`<${SubjectsTab} exportRows=${exportRows} data=${data} fname=${fname} />`}
+        ${tab === 'users' && html`<${UsersTab} data=${{...data,users:data.accounts || data.users}} link=${link} csv=${exportRows(data => downloadCsv(fname('users'),
+          [t('Пользователь'), t('Наблюдение, с'), t('Видео, с'), t('Окна, с'), t('Хостов'), t('Основные хосты'), t('Сегментов'), t('Основные программы')],
+          (data.accounts || data.users).map(u => [u.user, u.activeSec, u.videoSec, u.windowSec, u.hosts, u.topHosts.join(', '), u.segments, u.topApps.map(a => a.process).join(', ')])))} />`}
       </div>`}`;
 }
 
@@ -237,24 +248,26 @@ function ActivityTab({ data, days, range, csv, link }) {
   const paged = usePaged(data.hosts);
   return html`
     <div class="cards">
-      <div class="card"><div class="k">${t('Активность всех хостов')}</div><div class="v">${fmtHours(data.totalActiveSec)}</div>
-        <div class="sub">${t('сумма активного времени всех агентов за {0} дн.', days)}</div></div>
-      <div class="card"><div class="k">${t('Хостов с активностью')}</div><div class="v">${data.hosts.length}</div></div>
-      <div class="card"><div class="k">${t('Учёток с записями')}</div><div class="v">${(data.accounts || data.users).length}</div></div>
+      <div class="card"><div class="k">${t('Время наблюдения')}</div><div class="v">${fmtHours(data.totalActiveSec)}</div>
+        <div class="sub">${t('Сумма по хостам за {0} дн.', days)}</div></div>
+      <div class="card"><div class="k">${t('Хостов с данными')}</div><div class="v">${data.hosts.length}</div></div>
+      <div class="card"><div class="k">${t('Учёток с данными')}</div><div class="v">${(data.accounts || data.users).length}</div></div>
     </div>
+    <div class="hint">${t('Взаимодействие с компьютером')} · ${t('нет данных')}</div>
     <div class="panel"><h3>${t('Активность за период')}</h3><${Timeline} data=${data} range=${range} /></div>
     <div class="panel">
       <div class="row center"><h3>${t('Хосты')}</h3><div class="spacer"></div><button onClick=${csv}>CSV</button></div>
       ${data.hosts.length === 0 ? html`<div class="empty">${t('Нет исходных записей за период')}</div>` : html`
         <table class="responsive">
-          <thead><tr><th>${t('Хост')}</th><th>${t('Время записи')}</th><th></th><th>${t('Дней')}</th><th>${t('В среднем за день')}</th><th>${t('Последняя активность')}</th></tr></thead>
+          <thead><tr><th>${t('Хост')}</th><th>${t('Источник')}</th><th>${t('Наблюдение')}</th><th></th><th>${t('Видео')}</th><th>${t('Активное окно')}</th><th>${t('Период наблюдения')}</th></tr></thead>
           <tbody>${paged.rows.map(h => html`<tr key=${h.host}>
             <td data-label=${t('Хост')}><a class="hostlink" href=${link({host:h.host,t:'source',kind:'records'})}>${h.host}</a></td>
-            <td data-label=${t('Время записи')}>${fmtHours(h.activeSec)}</td>
+            <td data-label=${t('Источник')}>${sourceLabel(h)}</td>
+            <td data-label=${t('Наблюдение')}>${fmtHours(h.observedSec)}<div class="small muted">${t('Дней')} · ${h.activeDays}</div></td>
             <td class="rbar-cell"><${Bar} value=${h.activeSec} max=${max} /></td>
-            <td data-label=${t('Дней')}>${h.activeDays}</td>
-            <td data-label=${t('В среднем за день')}>${fmtHours(h.activeSec / Math.max(1, h.activeDays))}</td>
-            <td data-label=${t('Последняя активность')}>${fmtDt(h.lastActive)}</td>
+            <td data-label=${t('Видео')}>${fmtHours(h.videoSec)}</td>
+            <td data-label=${t('Активное окно')}>${fmtHours(h.windowSec)}</td>
+            <td data-label=${t('Период наблюдения')}>${fmtDt(h.firstObserved)} → ${fmtDt(h.lastActive)}</td>
           </tr>`)}</tbody>
         </table>${paged.pager}`}
     </div>`;
@@ -282,14 +295,18 @@ function AppsTab({ data, csv, link }) {
 }
 
 // 0.14.3: что открывали — по типу программы (Настройки → Программы, AppKinds.cs).
-function SubjectsTab({ data, fname }) {
+function SubjectsTab({ data, fname, exportRows }) {
   const [kind, setKind] = useState('');
   const list = (data.subjects || []).filter(s => !kind || s.kind === kind);
   const max = Math.max(0, ...list.map(s => s.seconds));
   const paged = usePaged(list);
   const kinds = KINDS.filter(([id]) => id !== 'app' && id !== 'ignore');
-  const csv = () => downloadCsv(fname('subjects'), [t('Тип'), t('Что'), t('Время, ч'), t('Хостов'), t('Имён учёток'), t('Вариантов заголовка'), t('Пример')],
-    list.map(s => [kindLabel(s.kind), s.subject, (s.seconds / 3600).toFixed(2), s.hosts, s.users, s.variants, s.example]));
+  const withPaths = s => s.kind === 'browser' && s.paths?.length > 0;
+  const pathCsv = exportRows(fresh => downloadCsv(fname('paths'), [t('Домен'), t('Путь'), t('Секунды')],
+    fresh.subjects.filter(withPaths).flatMap(s => s.paths.map(p =>
+      [s.subject, p.path || t('Без детализации'), p.seconds.toFixed(3)]))));
+  const csv = exportRows(fresh => downloadCsv(fname('subjects'), [t('Тип'), t('Что'), t('Время, ч'), t('Хостов'), t('Имён учёток'), t('Вариантов заголовка'), t('Пример')],
+    fresh.subjects.filter(s => !kind || s.kind === kind).map(s => [kindLabel(s.kind), s.subject, (s.seconds / 3600).toFixed(2), s.hosts, s.users, s.variants, s.example])));
   return html`
     <div class="panel">
       <div class="row center">
@@ -298,9 +315,10 @@ function SubjectsTab({ data, fname }) {
           <option value="">${t('все типы')}</option>
           ${kinds.map(([id, label]) => html`<option key=${id} value=${id}>${label}</option>`)}
         </select>
+        ${list.some(withPaths) && html`<button onClick=${pathCsv}>${t('CSV путей')}</button>`}
         <button onClick=${csv}>CSV</button>
       </div>
-      <div class="hint">${t('Время на переднем плане. Что считать сайтом, документом или сервером, определяет тип программы (Настройки → Программы). У браузера учитывается только домен от агента, названия страниц — нет. Заголовки документов, отличающиеся только цифрами (даты, счётчики), сложены в одну строку; пример — во всплывающей подсказке.')}</div>
+      <div class="hint">${t('Раскройте домен, чтобы увидеть время по путям. «Без детализации» включает интервалы с известным доменом без пути. Время каждой строки уже входит в итог домена.')}</div>
       ${data.browserNoSiteSec > 0 && (!kind || kind === 'browser') && html`<div class="hint muted">
         ${t('Ещё {0} в браузерах без домена: агент Windows старше 0.14.3, Linux-агент (домен не определяет) или браузер не ответил агенту.', fmtHours(data.browserNoSiteSec))}</div>`}
       ${list.length === 0 ? html`<div class="empty">${t('Нет данных за период')}</div>` : html`
@@ -308,7 +326,14 @@ function SubjectsTab({ data, fname }) {
           <thead><tr><th>${t('Тип')}</th><th>${t('Что')}</th><th>${t('Время')}</th><th></th><th>${t('Хостов')}</th><th>${t('Имён учёток')}</th></tr></thead>
           <tbody>${paged.rows.map(s => html`<tr key=${s.kind + '|' + s.subject}>
             <td data-label=${t('Тип')}>${kindLabel(s.kind)}</td>
-            <td data-label=${t('Что')} title=${s.variants > 1 ? t('например: {0}', s.example) : ''}>${s.subject}${s.variants > 1 && html` <span class="muted small">${t('{0} вар.', s.variants)}</span>`}</td>
+            <td data-label=${t('Что')} title=${s.variants > 1 ? t('например: {0}', s.example) : ''}>
+              ${withPaths(s) ? html`<details>
+                <summary style="cursor:pointer">${s.subject}</summary>
+                ${s.paths.map(p => html`<div key=${p.path || ''} style="display:flex;gap:1em;justify-content:space-between;margin:.4em 0 .4em 1em">
+                  <span style="overflow-wrap:anywhere">${p.path || t('Без детализации')}</span>
+                  <span style="white-space:nowrap">${fmtHours(p.seconds)}</span>
+                </div>`)}
+              </details>` : s.subject}${s.variants > 1 && html` <span class="muted small">${t('{0} вар.', s.variants)}</span>`}</td>
             <td data-label=${t('Время')}>${fmtHours(s.seconds)}</td>
             <td class="rbar-cell"><${Bar} value=${s.seconds} max=${max} /></td>
             <td data-label=${t('Хостов')}>${s.hosts}</td>
@@ -323,13 +348,14 @@ function UsersTab({ data, csv, link }) {
   const paged = usePaged(data.users);
   return html`
     <div class="panel">
-      <div class="row center"><h3>${t('Самые активные пользователи')}</h3><div class="spacer"></div><button onClick=${csv}>CSV</button></div>
+      <div class="row center"><h3>${t('Наблюдение по учёткам')}</h3><div class="spacer"></div><button onClick=${csv}>CSV</button></div>
       ${data.users.length === 0 ? html`<div class="empty">${t('За период нет записей с известным пользователем')}</div>` : html`
         <table class="responsive">
-          <thead><tr><th>${t('Пользователь')}</th><th>${t('Время записи')}</th><th></th><th>${t('Хосты')}</th><th>${t('Сегментов')}</th><th>${t('Интервалы активного окна')}</th><th>${t('Основные программы')}</th></tr></thead>
+          <thead><tr><th>${t('Пользователь')}</th><th>${t('Наблюдение')}</th><th>${t('Видео')}</th><th></th><th>${t('Хосты')}</th><th>${t('Сегментов')}</th><th>${t('Интервалы активного окна')}</th><th>${t('Основные программы')}</th></tr></thead>
           <tbody>${paged.rows.map(u => html`<tr key=${(u.accountHost || '')+'|'+u.user}>
             <td data-label=${t('Пользователь')}><a href=${link({user:u.user,host:u.accountHost,t:'apps'})}>${u.user}</a>${u.accountHost && html`<div class="small muted">${u.accountHost}</div>`}</td>
-            <td data-label=${t('Время записи')}>${fmtHours(u.activeSec)}</td>
+            <td data-label=${t('Наблюдение')}>${fmtHours(u.activeSec)}</td>
+            <td data-label=${t('Видео')}>${fmtHours(u.videoSec)}</td>
             <td class="rbar-cell"><${Bar} value=${u.activeSec} max=${max} /></td>
             <td data-label=${t('Хосты')}>${u.topHosts.map((h, i) => html`${i ? ', ' : ''}<a class="hostlink" href=${link({host:h,user:u.user,t:'source',kind:'records'})}>${h}</a>`)}${u.hosts > u.topHosts.length ? t(' и ещё {0}', u.hosts - u.topHosts.length) : ''}</td>
             <td data-label=${t('Сегментов')}>${u.segments}</td>
@@ -344,24 +370,51 @@ function ReportSourceTab({ query, kind, link }) {
   useEffect(()=>setCursors(['']),[query,kind]);
   const q=new URLSearchParams(query);q.set('kind',kind);q.set('limit','50');
   if(cursors.at(-1))q.set('cursor',cursors.at(-1));
-  const {data,error,loading}=useApi('/api/reports/source?'+q);
+  const input = kind === 'input';
+  if (input) q.delete('process');
+  const endpoint = '/api/reports/source?' + q;
+  const {data,error,loading}=useApi(endpoint);
+  const [denied,setDenied]=useState(null);
+  const pageName = r => r.page?.startsWith('/') ? r.page : '';
+  const seconds = ms => ms == null ? null : ms / 1000;
+  const inputTimes = ({input: v}) => [seconds(v?.recentMs), seconds(v?.idleMs), seconds(v?.unknownMs),
+    v?.mouseClicks ?? null, v?.keyPresses ?? null, seconds(v?.mouseMoveMs)];
+  const inputHeader = [t('Недавний ввод, с'), t('Без недавнего ввода, с'), t('Неизвестно, с'),
+    t('Клики мыши'), t('Нажатия клавиш'), t('Движение мыши, с (оценка)')];
+  const exportPage = async () => {
+    try {
+      const fresh = await api(endpoint, {fresh:true});
+      const safe = s => /^[\s]*[=+@-]/.test(s || '') ? "'" + s : s;
+      downloadCsv('watcher-source-'+kind+'.csv',
+        [t('Хост'),t('Пользователь'),'UTC','UTC end',...(input ? inputHeader : [t('Программа'),t('Только домен'),t('Страница')])],
+        fresh.items.map(r => [safe(r.host),safe(r.user),r.startUtc,r.endUtc,
+          ...(input ? inputTimes(r) : [safe(r.process),safe(r.site),pageName(r)])]));
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) setDenied(err);
+      alert(t('Не удалось обновить отчёт. CSV не создан.'));
+    }
+  };
+  if (denied) return html`<${ErrorBox} error=${denied} />`;
   const rows=data?.items || [];
   const fragments=rows.flatMap(r=>r.intervals.map(i=>({...i,id:r.id,included:r.included})));
   const low=Math.min(...fragments.map(i=>Date.parse(i.startUtc))),high=Math.max(...fragments.map(i=>Date.parse(i.endUtc)));
   return html`<div class="panel"><h3>${t('Исходные интервалы')}</h3>
-    <div class="row"><a href=${link({t:'source',kind:'records'})}>${t('Время записи')}</a> · <a href=${link({t:'source',kind:'windows'})}>${t('Активное окно')}</a></div>
+    <div class="row"><a href=${link({t:'source',kind:'records'})}>${t('Наблюдение')}</a> · <a href=${link({t:'source',kind:'windows'})}>${t('Активное окно')}</a>
+      · <a href=${link({t:'source',kind:'input',process:null})}>${t('Ввод в сеансе')}</a>
+      <button onClick=${exportPage} disabled=${loading || !rows.length}>${t('CSV страницы')}</button></div>
+    ${input && html`<div class="hint">${t('Порог недавнего ввода — 60 с. Строка относится ко всему сеансу за период пакета. Для неполных границ показан прочерк. Время чтения без ввода не означает отсутствия пользователя.')}</div>`}
     <div class="hint">${t('Текущая страница источников. Пересечения записей объединяются по хосту только при расчёте сводки; длительности строк нельзя складывать как уникальное время.')}</div>
-    <div class="hint">${t('Пробелы на шкале означают отсутствие записи, причина неизвестна. Полнота не измерена. Удалённые записи в расшифровку не входят.')}</div>
+    <div class="hint">${t('Пробелы на шкале означают отсутствие наблюдений, причина неизвестна. Полнота не измерена. Удалённые записи в расшифровку не входят.')}</div>
     ${data && html`<div class="small muted">${data.timeZone} · ${t('Получено: {0}',fmtDt(data.readAt))}${data.pending ? ' · '+t('Ожидают пересчёта: {0}',data.pending) : ''}</div>`}
     ${error && html`<${ErrorBox} error=${error} />`}
     ${loading && html`<${Loading} />`}
     ${fragments.length>0 && html`<div role="img" aria-label=${t('Шкала интервалов текущей страницы')} style=${{position:'relative',height:'32px',background:'var(--bg2,#e2e8f0)',margin:'12px 0'}}>
       ${fragments.map(i=>html`<span title=${fmtDt(i.startUtc)+' → '+fmtDt(i.endUtc)} style=${{position:'absolute',top:'8px',height:'16px',background:i.included?'var(--accent,#3b82f6)':'var(--muted,#94a3b8)',left:((Date.parse(i.startUtc)-low)/Math.max(1,high-low)*100)+'%',width:Math.max(.2,(Date.parse(i.endUtc)-Date.parse(i.startUtc))/Math.max(1,high-low)*100)+'%'}}></span>`)}</div>`}
-    <table class="responsive"><thead><tr><th>${t('Хост')}</th><th>${t('Пользователь')}</th><th>${t('Программа')}</th><th>${t('Интервал')}</th><th>${t('Секунды')}</th><th>${t('Источник')}</th></tr></thead><tbody>
-      ${rows.map(r=>html`<tr key=${r.id}><td><a href=${link({host:r.host,t:'apps'})}>${r.host}</a></td><td>${r.user?html`<a href=${link({host:r.host,user:r.user,t:'apps'})}>${r.user}</a>`:'—'}</td><td>${r.process||'—'}</td>
+    <table class="responsive"><thead><tr><th>${t('Хост')}</th><th>${t('Пользователь')}</th>${input ? inputHeader.map(h => html`<th>${h}</th>`) : html`<th>${t('Программа')}</th><th>${t('Страница')}</th>`}<th>${t('Интервал')}</th><th>${t('Секунды')}</th><th>${t('Источник')}</th></tr></thead><tbody>
+      ${rows.map(r=>html`<tr key=${r.id}><td><a href=${link({host:r.host,t:'apps'})}>${r.host}</a></td><td>${r.user?html`<a href=${link({host:r.host,user:r.user,t:'apps'})}>${r.user}</a>`:'—'}</td>${input ? inputTimes(r).map(v => html`<td>${v ?? '—'}</td>`) : html`<td>${r.process||'—'}</td><td>${r.site||'—'} <span class="muted">${pageName(r)}</span></td>`}
         <td>${r.intervals.map(i=>html`<div>${fmtDt(i.startUtc)} → ${fmtDt(i.endUtc)}</div>`)}<div class="small muted">${r.startUtc} → ${r.endUtc}</div></td>
         <td>${r.seconds.toFixed(3)}${!r.included && html`<div class="small muted">${r.excludedReason==='ignored-application'?t('Исключено настройками программ'):t('Вне выбранных часов')}</div>`}</td>
-        <td><a href=${hostHref(r.host,'video')+'?t='+encodeURIComponent(new Date(Date.parse(r.startUtc)-r.videoOffset*1000).toISOString())+'&segment='+r.segmentId+'&offset='+Math.max(0,r.videoOffset+(Date.parse(r.intervals[0]?.startUtc||r.startUtc)-Date.parse(r.startUtc))/1000)}>${t('Открыть запись')}</a></td></tr>`)}</tbody></table>
+        <td>${r.segmentId == null ? t('Без видео') : html`<a href=${hostHref(r.host,'video')+'?t='+encodeURIComponent(new Date(Date.parse(r.startUtc)-r.videoOffset*1000).toISOString())+'&segment='+r.segmentId+'&offset='+Math.max(0,r.videoOffset+(Date.parse(r.intervals[0]?.startUtc||r.startUtc)-Date.parse(r.startUtc))/1000)}>${t('Открыть запись')}</a>`}</td></tr>`)}</tbody></table>
     ${!loading && rows.length===0 && html`<div class="empty">${t('Нет исходных данных на этой странице')}</div>`}
     <div class="row"><button disabled=${loading||cursors.length<2} onClick=${()=>setCursors(cursors.slice(0,-1))}>${t('Назад')}</button>
       <button disabled=${loading||!data?.nextCursor} onClick=${()=>setCursors([...cursors,data.nextCursor])}>${t('Далее')}</button></div>

@@ -30,7 +30,7 @@ mv "$T/GuardRepair.exe" "$T/payload/GuardRepair.exe"
 # 0.16: копии общего MSI внутри настроенного нет — база Guard берётся по <msi>.sig.
 ! "$SCRIPT_DIR/build-msi.sh" --configure "$T/generic.msi" --out "$T/legacy.msi" --server-url https://watcher.test \
   --recovery-package "$T/generic.msi" >/dev/null 2>&1 || fail "--recovery-package всё ещё принимается"
-! msiinfo streams "$T/kit.msi" | grep -q '^WatcherRecovery' || fail "в настроенном MSI осталась копия MSI"
+! msiinfo streams "$T/kit.msi" | grep '^WatcherRecovery' >/dev/null || fail "в настроенном MSI осталась копия MSI"
 generic_size=$(stat -c %s "$T/generic.msi") kit_size=$(stat -c %s "$T/kit.msi")
 [ "$kit_size" -lt $((generic_size + 1048576)) ] || fail "настроенный MSI заметно больше общего ($kit_size > $generic_size)"
 
@@ -55,17 +55,19 @@ python3 "$SCRIPT_DIR/msi-table-order.py" "$T/order.msi" >/dev/null
 python3 "$SCRIPT_DIR/msi-table-order.py" --check "$T/order.msi" || fail "порядок строк не восстановлен"
 [ "$(msiinfo export "$T/order.msi" Property | tr -d '\r' | sort)" = "$before" ] || fail "содержимое Property изменилось при сортировке"
 
+# В конвейерах grep читает весь поток: -q закрывал pipe раньше tr/msiinfo
+# и при pipefail давал случайный ложный отказ из-за SIGPIPE.
 # msiinfo export отдаёт строки с CRLF.
 table() { msiinfo export "$1" "$2" | tr -d '\r'; }
 seq_of() { table "$1" InstallExecuteSequence | awk -F'\t' -v a="$2" '$1==a{print $3}'; }
 prop() { table "$1" Property | awk -F'\t' -v p="$2" '$1==p{print $2}'; }
 
 [ "$(prop "$T/generic.msi" ProductCode)" = "$(prop "$T/kit.msi" ProductCode)" ] || fail "recovery base ProductCode differs"
-! msiinfo streams "$T/generic.msi" | grep -q '^WatcherRecovery' || fail "recursive recovery capsule"
+! msiinfo streams "$T/generic.msi" | grep '^WatcherRecovery' >/dev/null || fail "recursive recovery capsule"
 for msi in "$T/generic.msi" "$T/kit.msi"; do
   # 0.16: понижение версии разрешено — MSI находит продукт любой версии.
-  ! table "$msi" LaunchCondition | grep -q 'WIX_DOWNGRADE_DETECTED' || fail "запрет понижения версии в LaunchCondition"
-  ! table "$msi" Upgrade | grep -q 'WIX_DOWNGRADE_DETECTED' || fail "детектор понижения версии в Upgrade"
+  ! table "$msi" LaunchCondition | grep 'WIX_DOWNGRADE_DETECTED' >/dev/null || fail "запрет понижения версии в LaunchCondition"
+  ! table "$msi" Upgrade | grep 'WIX_DOWNGRADE_DETECTED' >/dev/null || fail "детектор понижения версии в Upgrade"
   [ "$(table "$msi" Upgrade | awk -F'\t' '$7=="WIX_UPGRADE_DETECTED"{print $2"|"$3"|"$5}')" = "0.0.0||257" ] || fail "WIX_UPGRADE_DETECTED должен находить продукт любой версии"
   # 0.16: в каталоге агента — только Capture, SessionService, ffmpeg; GuardRepair —
   # в WatcherGuard\setup; ни install.ps1, ни alias Watcher.Guard.exe.
@@ -73,7 +75,7 @@ for msi in "$T/generic.msi" "$T/kit.msi"; do
   grep -q 'GuardRepair.exe' <<<"$files" || fail "нет GuardRepair.exe"
   ! grep -Eq 'install\.ps1|Watcher\.Guard\.exe|\.ps1' <<<"$files" || fail "в MSI остались скрипты или alias"
   [ "$(table "$msi" Component | awk -F'\t' '$1=="GuardExe"{print $3}')" = GUARDSETUPFOLDER ] || fail "GuardRepair не в WatcherGuard\\setup"
-  table "$msi" Directory | grep -qP '^GUARDSETUPFOLDER\tGUARDFOLDER\tsetup' || fail "нет каталога WatcherGuard\\setup"
+  table "$msi" Directory | grep -P '^GUARDSETUPFOLDER\tGUARDFOLDER\tsetup' >/dev/null || fail "нет каталога WatcherGuard\\setup"
   ca="$(table "$msi" CustomAction)"
   ! grep -qi 'powershell' <<<"$ca" || fail "custom action всё ещё запускает PowerShell"
   grep -qP '^RunInstallScript\t11282\tGuardExe\tagent-install ' <<<"$ca" || fail "RunInstallScript в $msi"
@@ -103,7 +105,7 @@ for msi in "$T/generic.msi" "$T/kit.msi"; do
   # 0.16: одна строка Upgrade (без детектора понижения версии) — см. проверку выше.
   [ "$(table "$msi" Upgrade | grep -c B57CFE32-A5D4-4ACC-8E2E-796E4F6B05C7)" = 1 ] || fail "UpgradeCode"
   python3 "$SCRIPT_DIR/msi-table-order.py" --check "$msi" || fail "порядок строк в $msi"
-  osslsigncode verify -CAfile "$T/cs/watcher-codesign.pem" -in "$msi" 2>&1 | grep -q 'Number of verified signatures: 1' \
+  osslsigncode verify -CAfile "$T/cs/watcher-codesign.pem" -in "$msi" 2>&1 | grep 'Number of verified signatures: 1' >/dev/null \
     || fail "подпись $msi"
 done
 [ -z "$(prop "$T/generic.msi" SERVERURL)" ] || fail "в общем MSI зашит SERVERURL"

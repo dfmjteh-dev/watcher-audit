@@ -29,9 +29,10 @@ public sealed class RetentionService : BackgroundService
             {
                 int stale = _db.CloseStaleTerminalSessions(TimeSpan.FromHours(48));
                 if (stale > 0) _log.LogInformation("terminal: {Count} live session(s) without chunks for 48 h marked as no longer running", stale);
-                RunOnce();
+                RunOnce(ct);
                 _health?.RetentionSucceeded(DateTime.UtcNow);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
                 _health?.RetentionFailed();
@@ -43,9 +44,10 @@ public sealed class RetentionService : BackgroundService
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100", Justification = "H6: в запрос вставляются только Db.HeldClause (константа) и AgeRule.Filter (константы и имена параметров $gN); значения — через Parameters.")]
-    public void RunOnce()
+    public void RunOnce(CancellationToken ct = default)
     {
         _db.PruneDiagnostics(DateTime.UtcNow);
+        _db.PruneActivity(DateTime.UtcNow, _cfg.RetentionDays, ct);
         _db.PruneDiagnosticArchives(DateTime.UtcNow);
         int byAge = 0;
         long freed = 0;
@@ -318,6 +320,7 @@ ORDER BY 6 ASC LIMIT 200";
             del.CommandText = "DELETE FROM terminal_sessions WHERE id = $id";
             del.Parameters.AddWithValue("$id", id);
             del.ExecuteNonQuery();
+            _db.InvalidateInventoryFacts();
             return true;
         }
         catch (Exception ex)

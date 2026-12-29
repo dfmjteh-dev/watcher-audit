@@ -13,14 +13,14 @@ public static class ReportSourceEndpoints
             if (!DateTime.TryParseExact(from, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
                 || !DateTime.TryParseExact(to, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end)
                 || end < start || (end - start).TotalDays >= ReportEndpoints.MaxDays || start.Year < 1971 || end.Year > 9997
-                || kind is not ("records" or "windows") || limit is < 1 or > 100 || cursor?.Length > 64 || host?.Length > 256 || user?.Length > 300 || process?.Length > 300)
+                || kind is not ("records" or "windows" or "input") || limit is < 1 or > 100 || cursor?.Length > 64 || host?.Length > 256 || user?.Length > 300 || process?.Length > 300)
                 return Results.BadRequest(new { error = "invalid report source filters" });
             if (host is not null && !ViewerScope.CanSeeHost(ctx, db, host)) return Results.Forbid();
             DateTime fromUtc, toUtc;
             try { fromUtc = TimeZoneInfo.ConvertTimeToUtc(start, TimeZoneInfo.Local); toUtc = TimeZoneInfo.ConvertTimeToUtc(end.AddDays(1), TimeZoneInfo.Local); }
             catch (ArgumentException) { return Results.BadRequest(new { error = "invalid local date boundary" }); }
             ReportSourcePage page;
-            try { page = db.ReportSource(fromUtc, toUtc, kind == "windows", ViewerScope.AllowedGroupIds(ctx, db), groupId, host, user, process, limit, cursor); }
+            try { page = db.ReportSource(fromUtc, toUtc, kind == "windows", ViewerScope.AllowedGroupIds(ctx, db), groupId, host, user, process, limit, cursor, kind == "input"); }
             catch (ArgumentException) { return Results.BadRequest(new { error = "invalid report cursor" }); }
             catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6) { return Results.StatusCode(503); }
             var kinds = AppKinds.Load(db);
@@ -32,9 +32,14 @@ public static class ReportSourceEndpoints
                 {
                     row.Id,
                     row.SegmentId,
+                    source = row.SegmentId.HasValue ? "video" : "activity",
                     row.Host,
                     row.User,
                     row.Process,
+                    row.Site,
+                    row.Page,
+                    input = kind == "input" && clipped.Count == 1 && clipped[0] == (row.StartUtc, row.EndUtc)
+                        ? new { row.RecentMs, row.IdleMs, row.UnknownMs, row.MouseClicks, row.KeyPresses, row.MouseMoveMs, thresholdSec = 60 } : null,
                     startUtc = row.StartUtc.ToString("o"),
                     endUtc = row.EndUtc.ToString("o"),
                     row.VideoOffset,
@@ -53,7 +58,7 @@ public static class ReportSourceEndpoints
                 readAt = DateTime.UtcNow.ToString("o"),
                 kind,
                 identityScope = "host-and-session-user",
-                measurement = kind == "windows" ? "recorded-video-foreground-intervals" : "recorded-segments-union-per-host",
+                measurement = kind == "input" ? "session-input-recency" : page.Rows.Any(r => r.SegmentId is null) ? "observed-intervals" : kind == "windows" ? "recorded-video-foreground-intervals" : "recorded-segments-union-per-host",
                 coverage = "unknown",
                 pending = db.ReportDirtyCount(from, to, ViewerScope.AllowedGroupIds(ctx, db), groupId, host)
             });

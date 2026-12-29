@@ -9,6 +9,24 @@ public class ReportsTests
     private static ReportOptions Opt(int tz = 0, bool work = false) => new(Mon, Mon.AddDays(7), tz, work);
     private static ReportSegment Seg(string host, string? user, double fromH, double toH) => new(host, user, Mon.AddHours(fromH), Mon.AddHours(toH));
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(180, 2)]
+    public void Observation_respects_offset_and_does_not_fill_gaps(int offset, int days)
+    {
+        var t = Mon.AddHours(21);
+        var report = Reports.Build([], [
+            new("pc", "alice", "editor", t.AddSeconds(-20), 30, WithoutVideo: true),
+            new("pc", "alice", "editor", t.AddSeconds(40), 20, WithoutVideo: true)
+        ], Opt(offset));
+        var host = Assert.Single(report.Hosts);
+        Assert.Equal(days, host.PerDay.Count);
+        Assert.Equal(50, host.ActivitySec);
+        Assert.Equal(50, host.ActiveSec);
+        Assert.Equal(0, host.VideoSec);
+        Assert.Equal(new double[] { 20, 30 }, report.PerHour.Values);
+    }
+
     [Fact]
     public void Parallel_rds_sessions_do_not_double_host_time_but_count_per_user()
     {

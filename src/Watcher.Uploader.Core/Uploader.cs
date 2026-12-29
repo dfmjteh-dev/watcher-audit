@@ -17,11 +17,12 @@ public sealed partial class Uploader
     {
         _cfg = cfg;
         _logger = logger;
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        _http = http ?? AgentTls.CreateClient(TimeSpan.FromMinutes(30));
         _identity = identity ?? new AgentIdentity(cfg, _http, logger, Environment.MachineName);
     }
 
     public AgentIdentity Identity => _identity;
+    internal event Action? HeartbeatAccepted;
 
     // 0.14.2: предел тела запроса /api/upload, который сообщил сервер в heartbeat
     // (null — ещё не было heartbeat или сервер старше 0.14.2).
@@ -221,6 +222,8 @@ public sealed partial class Uploader
                 version,
                 droppedSegments,
                 platform = updater?.Platform,
+                capturePolicyVersion = OperatingSystem.IsWindows() ? 1 : (int?)null,
+                windowsActivityVersion = OperatingSystem.IsWindows() && Identity.Kind == "video" ? 1 : (int?)null,
                 updateStatus = updater?.StatusForHeartbeat(),
                 configHash = CachedConfigHash(_cfg.ConfigCachePath),
                 captures = CaptureStatus.Collect(_cfg.QueueDir, DateTime.UtcNow),
@@ -236,6 +239,7 @@ public sealed partial class Uploader
             }
 
             var payload = await resp.Content.ReadFromJsonAsync<HeartbeatResponse>(cancellationToken: ct);
+            if (payload is not null && Identity.HasCredential) HeartbeatAccepted?.Invoke();
             if (payload?.Update is { } offer && updater is not null)
                 updater.OnOffer(offer, DownloadAsync, ct);
             if (payload?.MaintenanceKey is { } maintenanceKey && !(updater?.Busy ?? false))
@@ -246,7 +250,13 @@ public sealed partial class Uploader
                 losses.Acknowledge(Math.Min(accepted, pending.Count));
 
             if (string.IsNullOrWhiteSpace(_cfg.ConfigCachePath)) return;
-            if (payload is null || payload.Config.ValueKind != JsonValueKind.Object) return;
+            if (payload is null) return;
+            if (OperatingSystem.IsWindows())
+            {
+                CapturePolicyCache.Store(_cfg.ConfigCachePath, payload.Config, payload.ConfigHash, payload.CapturePolicy);
+                return;
+            }
+            if (payload.Config.ValueKind != JsonValueKind.Object) return;
 
             string cached = WithConfigHash(payload.Config, payload.ConfigHash);
             // Не трогаем файл, если ничего не изменилось: процессы записи
@@ -312,4 +322,4 @@ public enum UploadOutcome
 }
 
 internal sealed record HeartbeatResponse(int? ConfigVersion, JsonElement Config, UpdateOffer? Update = null,
-    string? ConfigHash = null, int? LossesAccepted = null, long? MaxUploadBytes = null, MaintenanceKeyOffer? MaintenanceKey = null);
+    string? ConfigHash = null, int? LossesAccepted = null, long? MaxUploadBytes = null, MaintenanceKeyOffer? MaintenanceKey = null, CapturePolicy? CapturePolicy = null);

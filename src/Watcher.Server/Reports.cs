@@ -4,25 +4,27 @@ namespace Watcher.Server;
 // используемые приложения, самые активные пользователи. Чистый расчёт по
 // выборке из БД (Db.Reports.cs), без I/O — проверяется тестами.
 //
-// «Активное время» — время в записи экрана: агент пишет, пока на экране есть
-// движение (и до IdleSecondsToCloseSegment после), так что это приближение
-// «за компьютером работали». У хоста — объединение интервалов всех записей
-// (параллельные RDS-сессии не удваивают время), у пользователя — его записей
-// на каждом хосте. Дни, часы и «рабочее время» — в зоне сервера (ServerClock;
-// для расчёта по сырым данным — TzOffsetMinutes). Расчёт — ReportFacts.cs.
+// ActiveSec сохраняет имя для совместимости и измеряет объединение интервалов
+// наблюдения по хосту. Взаимодействие человека с компьютером не измеряется.
+// Часы и дни определяются зоной сервера. Для прямого расчёта задаётся смещение.
 public sealed record ReportSegment(string Host, string? User, DateTime StartUtc, DateTime EndUtc);
 
-public sealed record ReportActivity(string Host, string? User, string Process, DateTime StartUtc, double Seconds, string? Title = null, string? Site = null);
+public sealed record ReportActivity(string Host, string? User, string Process, DateTime StartUtc, double Seconds, string? Title = null, string? Site = null, bool WithoutVideo = false, string? Page = null);
 
 public sealed record ReportOptions(DateTime FromUtc, DateTime ToUtc, int TzOffsetMinutes, bool WorkHoursOnly);
 
-public sealed record HostActivity(string Host, double ActiveSec, int ActiveDays, DateTime? LastActiveUtc, IReadOnlyDictionary<string, double> PerDay);
+public sealed record HostActivity(string Host, double ActiveSec, int ActiveDays, DateTime? LastActiveUtc, IReadOnlyDictionary<string, double> PerDay,
+    double VideoSec, double ActivitySec, DateTime? FirstStartUtc)
+{
+    public string Source => VideoSec == 0 ? "activity" : ActivitySec == 0 ? "video" : "mixed";
+}
 
 public sealed record AppUsage(string Process, double Seconds, int Hosts, int Users);
 
 // 0.14.3: что открывали — сайты, документы, RDP-серверы (AppKinds). Variants —
 // сколько разных заголовков слилось (отличались только цифрами).
-public sealed record SubjectUsage(string Kind, string Subject, string Example, int Variants, double Seconds, int Hosts, int Users);
+public sealed record SitePathUsage(string? Path, double Seconds);
+public sealed record SubjectUsage(string Kind, string Subject, string Example, int Variants, double Seconds, int Hosts, int Users, IReadOnlyList<SitePathUsage>? Paths = null);
 
 public sealed record UserActivity(string User, double ActiveSec, int Hosts, IReadOnlyList<string> TopHosts, int Segments, IReadOnlyList<AppUsage> TopApps);
 

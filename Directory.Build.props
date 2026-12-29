@@ -6,8 +6,8 @@
        vServerVersion; пакеты агентов в нём — AgentVersion, бампается только
        если агенты менялись. См. docs/development.md, «Версионирование». -->
   <PropertyGroup>
-    <ServerVersion>1.0.0</ServerVersion>
-    <AgentVersion>1.0.0</AgentVersion>
+    <ServerVersion>1.1.0</ServerVersion>
+    <AgentVersion>1.1.0</AgentVersion>
     <_WatcherRel>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\','/'))</_WatcherRel>
     <Version Condition="$(_WatcherRel.StartsWith('src/Watcher.Server')) Or $(_WatcherRel.StartsWith('tests/Watcher.Server.Tests'))">$(ServerVersion)</Version>
     <Version Condition="'$(Version)' == ''">$(AgentVersion)</Version>

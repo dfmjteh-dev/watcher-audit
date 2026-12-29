@@ -6,7 +6,7 @@ namespace Watcher.Uploader;
 // Watcher.Capture / Watcher.Capture.Linux) — в heartbeat. Отметки старше
 // StaleAfter не шлём (процесс завершился: пользователь вышел), старше
 // DeleteAfter — удаляем.
-public sealed record CaptureReportDto(string User, string? ConfigHash, bool? Recording, DateTime? At);
+public sealed record CaptureReportDto(string User, string? ConfigHash, bool? Recording, DateTime? At, long? PolicyRevision = null, string? CaptureMode = null);
 
 public static class CaptureStatus
 {

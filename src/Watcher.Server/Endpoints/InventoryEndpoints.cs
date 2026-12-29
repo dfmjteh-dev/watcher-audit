@@ -14,21 +14,21 @@ public static class InventoryEndpoints
         // heartbeat и счётчики записей (это здоровье парка, не содержимое — смотреть
         // сами записи ему по-прежнему нельзя, это Recordings на /api/segments*),
         // viewer — то же в рамках своих групп (ViewerScope.AllowedGroupIds).
-        app.MapGet("/api/inventory", (HttpContext ctx, Db db, DateTime? since) =>
+        app.MapGet("/api/inventory", (HttpContext ctx, Db db, DateTime? since, bool prepared = false) =>
         {
             var versions = AgentVersionPolicy.Load(db);
-            return Results.Ok(db.Inventory(ViewerScope.AllowedGroupIds(ctx, db), since: Since(since)).Select(h => InventoryDto(h, versions)));
+            return Results.Ok(db.Inventory(ViewerScope.AllowedGroupIds(ctx, db), since: Since(since), prepared: prepared).Select(h => InventoryDto(h, versions)));
         });
 
         app.MapGet("/api/host-names", (HttpContext ctx, Db db, string? q, int limit = 50) =>
             Results.Ok(db.HostNameSuggestions(q, Math.Clamp(limit, 1, 100), ViewerScope.AllowedGroupIds(ctx, db))));
 
-        app.MapGet("/api/inventory/{name}", (string name, HttpContext ctx, Db db) =>
+        app.MapGet("/api/inventory/{name}", (string name, HttpContext ctx, Db db, bool prepared = false) =>
         {
             // Сначала права, потом существование: иначе ограниченный viewer отличал бы
             // 404 от 403 и мог перебором узнать имена хостов чужих групп.
             if (!ViewerScope.CanSeeHost(ctx, db, name)) return Results.Forbid();
-            var host = db.Inventory(null, name).FirstOrDefault();
+            var host = db.Inventory(null, name, prepared: prepared).FirstOrDefault();
             if (host is null) return Results.NotFound();
             // «heartbeat-история» вкладки «Инфо» — часы (UTC), когда хост был на связи.
             var presence = db.HostPresenceHours(name, DateTime.UtcNow.Date.AddDays(-6));
@@ -72,6 +72,7 @@ public static class InventoryEndpoints
                     u.User,
                     u.Segments,
                     lastVideo = u.LastVideo?.ToString("o"),
+                    lastObservation = u.LastObservation?.ToString("o"),
                     u.TerminalSessions,
                     lastConsole = u.LastConsole?.ToString("o"),
                 }),
@@ -103,9 +104,9 @@ public static class InventoryEndpoints
             Results.Ok(db.CleanupTranscodeQuarantine(id, cfg.DataDir, DateTime.UtcNow, ctx.User.Identity?.Name ?? "admin", req.Apply)))
             .RequireAuthorization("AdminOnly");
 
-        app.MapGet("/api/overview", (HttpContext ctx, Db db, ServerConfig cfg, ServerLoad load, TranscodeState transcode, DateTime? since) =>
+        app.MapGet("/api/overview", (HttpContext ctx, Db db, ServerConfig cfg, ServerLoad load, TranscodeState transcode, DateTime? since, bool prepared = false) =>
         {
-            var hosts = db.Inventory(ViewerScope.AllowedGroupIds(ctx, db), since: Since(since));
+            var hosts = db.Inventory(ViewerScope.AllowedGroupIds(ctx, db), since: Since(since), prepared: prepared);
             var versions = AgentVersionPolicy.Load(db);
             DateTime now = DateTime.UtcNow;
             bool Online(InventoryHost h) => h.LastHeartbeatAt is { } t && now - t < OnlineWindow;
@@ -119,7 +120,7 @@ public static class InventoryEndpoints
                 && d.Free * 100.0 / d.Total < cfg.MinFreeDiskPercent;
 
             long used = hosts.Sum(h => h.SegmentBytes + h.TerminalBytes);
-            long avgDaily = db.CachedAvgDailyBytes();
+            long avgDaily = prepared ? db.PreparedAvgDailyBytes() : db.CachedAvgDailyBytes();
             // Установившийся объём при текущем приросте: столько хранится, пока retention
             // удаляет старое. Без RetentionDays по возрасту ничего не удаляется — прогноза нет.
             long? forecast = cfg.RetentionDays > 0 ? avgDaily * cfg.RetentionDays : null;
@@ -170,7 +171,7 @@ public static class InventoryEndpoints
                     auditRetentionDays = cfg.AuditRetentionDays,
                 },
                 // Пережатие записей (Transcode.cs): счётчики из БД + что служба делает сейчас.
-                transcode = TranscodeDto(db.CachedTranscodeStats(), transcode, cfg),
+                transcode = TranscodeDto(prepared ? db.PreparedTranscodeStats() : db.CachedTranscodeStats(), transcode, cfg),
                 // 0.13: загрузка сервера — последний замер и история за час (ServerLoad).
                 server = ServerLoadDto(load),
             });

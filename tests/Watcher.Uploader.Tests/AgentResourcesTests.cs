@@ -39,6 +39,8 @@ public class AgentResourcesTests
             Directory.CreateDirectory(Path.Combine(b, "sent"));
             File.WriteAllBytes(Path.Combine(b, "sent", "old.json"), new byte[999]);
             Assert.Equal((125L, 3), AgentResources.QueueSize([a, b, Path.Combine(a, "missing")]));
+            Assert.Equal((125L, 3), AgentResources.QueueSize([
+                Path.Combine(a, "sub", "..", "."), Path.Combine(b, "sent", "..")]));
         }
         finally
         {

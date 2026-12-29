@@ -18,6 +18,16 @@ public sealed class CaptureStateTests
         Assert.Equal("unknown", Db.CaptureStateOf(json, Now));
     }
     [Theory]
+    [InlineData("video", "old", "unknown")]
+    [InlineData("activity", "current", "activity")]
+    [InlineData("stopped", "current", "paused")]
+    public void Old_or_disabled_capture_cannot_confirm_video(string captureMode, string configHash, string expected)
+    {
+        string json = System.Text.Json.JsonSerializer.Serialize(new[] { new { user = "test", captureMode, configHash, recording = true, at = Now } });
+        Assert.Equal(expected, Db.CaptureStateOf(json, Now, "current"));
+    }
+
+    [Theory]
     [InlineData(-1, true, "active")]
     [InlineData(-1, false, "paused")]
     [InlineData(-6, true, "missing")]

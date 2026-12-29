@@ -105,10 +105,15 @@ VALUES ($p, $v, $f, $sha, $size, $sig, $u, $at) RETURNING id";
     {
         using var c = Open();
         using var cmd = c.CreateCommand();
+        using var tx = c.BeginTransaction();
+        cmd.Transaction = tx;
+        if (!SupportsTarget(version) && GroupHasActivity(tx, groupId)) throw new ActivityConflictException();
         cmd.CommandText = "UPDATE host_groups SET agent_target_version = $v WHERE id = $id";
         cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", groupId);
-        return cmd.ExecuteNonQuery() > 0;
+        bool changed = cmd.ExecuteNonQuery() > 0;
+        tx.Commit();
+        return changed;
     }
 
     // Целевая версия хоста — по его группе; без группы — не обновляется.

@@ -53,8 +53,31 @@ public static class AgentConfigValidation
         if (config.ValueKind != JsonValueKind.Object)
             return "config must be a JSON object";
 
+        bool hasMode = false, hasSiteDetail = false;
+        var inputKeys = new HashSet<string>();
         foreach (var prop in config.EnumerateObject())
         {
+            if (prop.Name == "siteDetail")
+            {
+                if (hasSiteDetail || prop.Value.ValueKind != JsonValueKind.String ||
+                    prop.Value.GetString() is not ("domain" or "path"))
+                    return "siteDetail: expected domain or path";
+                hasSiteDetail = true;
+                continue;
+            }
+            if (prop.Name is "inputSummary" or "inputCounters")
+            {
+                if (!inputKeys.Add(prop.Name) || prop.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    return $"{prop.Name}: expected boolean";
+                continue;
+            }
+            if (prop.Name == "captureMode")
+            {
+                if (hasMode || prop.Value.ValueKind != JsonValueKind.String || prop.Value.GetString() is not ("video" or "activity"))
+                    return "captureMode: expected a single video or activity value";
+                hasMode = true;
+                continue;
+            }
             if (prop.Value.ValueKind == JsonValueKind.Null) continue;
 
             if (Numbers.TryGetValue(prop.Name, out var range))
@@ -113,7 +136,7 @@ public static class AgentConfigValidation
             }
             else
             {
-                return $"unknown key '{prop.Name}', expected one of: {string.Join(", ", Numbers.Keys.Concat(UserLists).Concat(ExclusionLists).Append("preset").Append("activity").Append("showCursor").Append("schedule").Concat(PauseKeys).Append(ServiceConnections.Key).Append("androidPolicy"))}";
+                return $"unknown key '{prop.Name}', expected one of: {string.Join(", ", Numbers.Keys.Concat(UserLists).Concat(ExclusionLists).Append("preset").Append("captureMode").Append("siteDetail").Append("inputSummary").Append("inputCounters").Append("activity").Append("showCursor").Append("schedule").Concat(PauseKeys).Append(ServiceConnections.Key).Append("androidPolicy"))}";
             }
         }
         return null;

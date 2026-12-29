@@ -139,6 +139,22 @@ public sealed class AgentIdentityTests : IDisposable
         Assert.False(id.HasCredential);
     }
 
+    [Fact]
+    public async Task OfflineHeartbeatPreservesActivityAcrossRestart()
+    {
+        var cfg = Cfg();
+        cfg.ConfigCachePath = Path.Combine(_dir, "policy.json");
+        cfg.QueueDir = Path.Combine(_dir, "queue");
+        var config = JsonSerializer.SerializeToElement(new { captureMode = "activity" });
+        var policy = CapturePolicy.Create(9, config);
+        CapturePolicyCache.Store(cfg.ConfigCachePath, config, "hash", policy);
+        _server.Throw = true;
+        var uploader = new Uploader(cfg, NullLogger.Instance, new HttpClient(_server));
+        await uploader.SendHeartbeatAsync("PC-1", "1.1.0", 0, CancellationToken.None);
+        Assert.Equal(policy, CapturePolicy.Read(File.ReadAllText(cfg.ConfigCachePath)));
+        Assert.False(File.Exists(cfg.ConfigCachePath + ".blocked"));
+    }
+
     // R7: сервер по этому заголовку видит ошибку часов станции.
     [Fact]
     public async Task Heartbeat_carries_agent_time_header()

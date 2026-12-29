@@ -19,6 +19,7 @@ export function CaptureBadge({ h }) {
   if (h.platform === 'android') return null;
   const state = h.pause?.video ? 'paused' : h.captureState;
   const label = state === 'active' ? t('Процесс записи на связи')
+    : state === 'activity' ? t('Без видео')
     : state === 'paused' ? t('Запись приостановлена')
     : state === 'missing' ? t('Запись не подтверждена') : t('Состояние записи неизвестно');
   return html`<span class=${'badge ' + (state === 'missing' ? 'warn' : '')}
@@ -78,7 +79,7 @@ const PLATFORM_FILTERS = {
 export function HostListView({ role, serverVersion, params }) {
   const [reloadKey, setReloadKey] = useState(0);
   // «Сегодня» — с полуночи в выбранной зоне, как на Обзоре.
-  const { data: hosts, error } = useApi('/api/inventory?since=' + encodeURIComponent(startOfDay(new Date()).toISOString()), reloadKey, REFRESH.hosts);
+  const { data: hosts, error } = useApi('/api/inventory?prepared=true&since=' + encodeURIComponent(startOfDay(new Date()).toISOString()), reloadKey, REFRESH.hosts);
   const canManage = !role || role === 'admin' || role === 'operator';
   const { data: groups } = useApi(canManage ? '/api/groups' : null);
   const [q, setQ] = useState(params.get('q') || '');

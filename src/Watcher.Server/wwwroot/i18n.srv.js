@@ -112,6 +112,7 @@ export const SRV_EN = {
 
 // Английские (технические) сообщения сервера → русский интерфейс.
 export const SRV_RU = {
+  "activity capture unavailable: check Windows agent capabilities, applied revision and update target": "Проверьте поддержку сбора без видео агентом Windows, применённую ревизию и цель обновления.",
   "invalid diagnostics": "неверный формат диагностики",
   "invalid maintenance action or duration": "неверное действие или срок обслуживания",
   "agent protection is not configured; configure the agent or export an offline grant": "защита агента не настроена; настройте агент или экспортируйте офлайн-разрешение",

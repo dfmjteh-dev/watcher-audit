@@ -144,7 +144,7 @@ function ServerLoadPanel({ s }) {
 export function OverviewView({ role }) {
   // «Сегодня» — с полуночи в выбранной зоне (местная/UTC), не скользящие 24 часа.
   const since = startOfDay(new Date()).toISOString();
-  const { data: o, error } = useApi('/api/overview?since=' + encodeURIComponent(since), 0, REFRESH.overview);
+  const { data: o, error } = useApi('/api/overview?prepared=true&since=' + encodeURIComponent(since), 0, REFRESH.overview);
   if (error) return html`<h2 class="page-title">${t('Обзор')}</h2><${ErrorBox} error=${error} />`;
   if (!o) return html`<h2 class="page-title">${t('Обзор')}</h2><${Loading} />`;
   const { hosts, last24h } = o;

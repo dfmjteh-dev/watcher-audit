@@ -15,15 +15,33 @@ public static class AgentEndpoints
     {
         if (captures is null) return null;
         var clean = captures.Take(MaxCaptures)
-            .Where(c => c.User is { Length: > 0 and <= 128 } u && UploadValidation.IsSafeMetaField(u))
+            .Where(c => c?.User is { Length: > 0 and <= 128 } u && UploadValidation.IsSafeMetaField(u))
             .Select(c => new
             {
                 user = c.User,
                 configHash = c.ConfigHash is { Length: > 0 and <= 64 } h && h.All(char.IsAsciiHexDigit) ? h : null,
-                recording = c.Recording,
+                recording = c.CaptureMode is "activity" or "stopped" ? false : c.Recording,
+                policyRevision = c.PolicyRevision is > 0 ? c.PolicyRevision : null,
+                captureMode = c.CaptureMode is "video" or "activity" or "stopped" ? c.CaptureMode : null,
                 at = c.At?.ToUniversalTime().ToString("o"),
             });
         return JsonSerializer.Serialize(clean);
+    }
+
+    internal static DateTime? ConfirmedUntil(HeartbeatRequest req, CapturePolicy policy, string hash, DateTime now)
+    {
+        if (req.ConfigHash != hash || req.Captures is not { Count: > 0 and <= MaxCaptures } reports)
+            return null;
+        var until = now + Db.CaptureAliveWindow;
+        foreach (var report in reports)
+        {
+            if (report?.User is not { Length: > 0 and <= 128 } user || !UploadValidation.IsSafeMetaField(user) ||
+                report.PolicyRevision != policy.Revision || report.ConfigHash != hash || report.CaptureMode != policy.Mode ||
+                report.At is not { } at || at > now.AddMinutes(1) || now - at >= Db.CaptureAliveWindow)
+                return null;
+            if (at + Db.CaptureAliveWindow < until) until = at + Db.CaptureAliveWindow;
+        }
+        return until;
     }
 
     public static void MapAgentEndpoints(this IEndpointRouteBuilder app)
@@ -63,6 +81,19 @@ public static class AgentEndpoints
             // Конфиг группы, поверх него по полям — настройки хоста; известному хосту
             // всегда объект, хотя бы {} (см. Db.GetEffectiveConfig).
             var effective = db.GetEffectiveConfig(host);
+            JsonElement? config = effective is null ? null : JsonSerializer.Deserialize<JsonElement>(effective.ConfigJson);
+            var policy = effective is null ? null : CapturePolicy.Create(effective.PolicyRevision, config!.Value);
+            bool capable = caller.Identity?.Kind == AgentAuth.KindVideo &&
+                req.CapturePolicyVersion == 1 && req.WindowsActivityVersion == 1 &&
+                req.Platform is null or "windows-msi";
+            if (caller.Identity is { Kind: AgentAuth.KindVideo } video)
+            {
+                var until = capable && policy is not null
+                    ? ConfirmedUntil(req, policy, Db.ConfigHash(effective!.ConfigJson), DateTime.UtcNow) : null;
+                db.ConfirmActivity(video.CredentialId, until.HasValue ? policy!.Revision : null, until);
+            }
+            if (policy?.Mode == "activity" && !capable && caller.Identity?.Kind != AgentAuth.KindTerminal)
+                return Results.Conflict(new { error = Db.PolicyUnavailable });
             // H2: платформа и итог обновления — для «Обновлений»; статус длинный
             // или с управляющими символами не пишем (это текст от агента).
             string? platform = UpdateSigning.Platforms.Contains(req.Platform) ? req.Platform : null;
@@ -93,7 +124,8 @@ public static class AgentEndpoints
                 // 0.14.2: предел тела запроса — агент не шлёт файл, который сервер
                 // всё равно отвергнет 413 (иначе он повторял бы его бесконечно).
                 maxUploadBytes = cfg.MaxUploadSizeMb * 1024L * 1024L,
-                config = effective is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(effective.ConfigJson),
+                config,
+                capturePolicy = req.CapturePolicyVersion == 1 ? policy : null,
                 update = ProtectedGroupUpdates.OfferFor(db, host, platform, req.Version, caller.Identity, signer, rollout),
                 // 0.16: Linux-агент без защиты включает её сам по ключу из комплекта,
                 // заверенному ключом обновлений (Windows получает ключ внутри MSI).
@@ -125,10 +157,12 @@ public static class AgentEndpoints
 
             string secret = AgentAuth.NewAgentSecret();
             string? ip = ctx.Connection.RemoteIpAddress?.ToString();
-            var (outcome, cred, tokenName) = db.Enroll(AgentAuth.Hash(req.Token), req.Host!, req.Kind, AgentAuth.Hash(secret), ip, DateTime.UtcNow);
+            var (outcome, cred, tokenName) = db.Enroll(AgentAuth.Hash(req.Token), req.Host!, req.Kind, AgentAuth.Hash(secret), ip, DateTime.UtcNow,
+                req.CapturePolicyVersion == 1 && req.WindowsActivityVersion == 1);
             if (outcome != EnrollOutcome.Ok || cred is null)
             {
                 audit.Write(ctx, "agent.enroll-failed", $"host:{req.Host}", new { kind = req.Kind }, username: "agent");
+                if (outcome == EnrollOutcome.UnsupportedPolicy) return Results.Conflict(new { error = Db.PolicyUnavailable });
                 return Results.Json(new { error = "invalid, expired or exhausted enroll token" }, statusCode: 401);
             }
             audit.Write(ctx, "agent.enroll", $"host:{cred.HostName}",

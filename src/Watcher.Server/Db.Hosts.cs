@@ -178,8 +178,9 @@ ON CONFLICT(name) DO UPDATE SET
     // allowedGroupIds — ограничение viewer'а (Этап C1): хост без строки в hosts
     // для него не виден, тот же opt-in, что ViewerScope.CanSeeHost.
     [SuppressMessage("Security", "CA2100", Justification = "WHERE/JOIN собираются только из констант кода и имён параметров ($x, AddInParams); значения пользователя — только через Parameters.")]
-    public List<InventoryHost> Inventory(IReadOnlyCollection<long>? allowedGroupIds = null, string? onlyName = null, DateTime? since = null)
+    public List<InventoryHost> Inventory(IReadOnlyCollection<long>? allowedGroupIds = null, string? onlyName = null, DateTime? since = null, bool prepared = false)
     {
+        var facts = prepared ? PreparedInventoryFacts(since) : BuildInventoryFacts(since);
         using var c = Open();
         using var cmd = c.CreateCommand();
         var where = new List<string>();
@@ -192,22 +193,14 @@ ON CONFLICT(name) DO UPDATE SET
         }
         string whereSql = where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "";
         cmd.CommandText = $@"
-WITH seg AS (
-  SELECT host, COUNT(*) AS n24, COALESCE(SUM(size_bytes),0) AS bytes24
-  FROM segments WHERE started_at >= $cut GROUP BY host
-),
-names AS (
-  SELECT name FROM hosts UNION SELECT host FROM seg UNION SELECT host FROM terminal_sessions
-),
-term AS (
-  SELECT host, COUNT(*) AS n, COALESCE(SUM(size_bytes),0) AS bytes, MAX(started_at) AS last,
-         SUM(CASE WHEN started_at >= $cut THEN 1 ELSE 0 END) AS n24
-  FROM terminal_sessions GROUP BY host
+WITH names AS (
+  SELECT name FROM hosts
+  UNION SELECT value FROM json_each($recordHosts)
 )
 SELECT h.id, n.name, h.ip_address, h.group_id, g.name, h.last_heartbeat_at, h.agent_version,
        COALESCE(h.dropped_segments,0), h.last_heartbeat_https,
-       0, 0, NULL, COALESCE(seg.n24,0), COALESCE(seg.bytes24,0),
-       COALESCE(term.n,0), COALESCE(term.bytes,0), term.last, COALESCE(term.n24,0),
+       0, 0, NULL, 0, 0,
+       0, 0, NULL, 0,
        h.last_auth_legacy,
        EXISTS(SELECT 1 FROM agent_credentials a WHERE a.host_id = h.id AND a.duplicate_kind = 1 AND a.revoked_at IS NULL),
        h.clock_skew_sec,
@@ -230,12 +223,10 @@ SELECT h.id, n.name, h.ip_address, h.group_id, g.name, h.last_heartbeat_at, h.ag
 FROM names n
 LEFT JOIN hosts h ON h.name = n.name
 LEFT JOIN host_groups g ON g.id = h.group_id
-LEFT JOIN seg ON seg.host = n.name
-LEFT JOIN term ON term.host = n.name
 {whereSql}
 ORDER BY n.name";
-        // «За сутки» (…24h) — с since (полночь у смотрящего), без него — последние 24 часа.
-        cmd.Parameters.AddWithValue("$cut", (since ?? DateTime.UtcNow.AddDays(-1)).ToUniversalTime().ToString("o"));
+        // Имена из сводки включают хосты без heartbeat; историю повторно не перебираем.
+        cmd.Parameters.AddWithValue("$recordHosts", System.Text.Json.JsonSerializer.Serialize(facts.Keys));
         static DateTime? Dt(SqliteDataReader r, int i) =>
             r.IsDBNull(i) ? null : DateTime.Parse(r.GetString(i), null, System.Globalization.DateTimeStyles.RoundtripKind);
         // Итоги по сегментам — из кэша (Db.HostTotals.cs), не GROUP BY по всей таблице.
@@ -245,7 +236,9 @@ ORDER BY n.name";
         while (r.Read())
         {
             var seg = totals.GetValueOrDefault(r.GetString(1)) ?? new HostRecordTotals(0, 0, null);
+            var fact = facts.GetValueOrDefault(r.GetString(1)) ?? new InventoryFacts();
             string merged = MergeConfig(r.IsDBNull(24) ? null : r.GetString(24), r.IsDBNull(23) ? null : r.GetString(23));
+            string expectedHash = ConfigHash(merged);
             list.Add(new InventoryHost(
                 r.IsDBNull(0) ? null : r.GetInt64(0),
                 r.GetString(1),
@@ -256,15 +249,15 @@ ORDER BY n.name";
                 r.IsDBNull(6) ? null : r.GetString(6),
                 r.GetInt32(7),
                 r.IsDBNull(8) ? null : r.GetInt64(8) != 0,
-                seg.Count, seg.Bytes, seg.Last, r.GetInt32(12), r.GetInt64(13),
-                r.GetInt32(14), r.GetInt64(15), Dt(r, 16), r.GetInt32(17),
+                seg.Count, seg.Bytes, seg.Last, fact.Segments, fact.SegmentBytes,
+                fact.Terminal, fact.TerminalBytes, fact.LastTerminal, fact.RecentTerminal,
                 r.IsDBNull(18) ? null : r.GetInt64(18) != 0,
                 r.GetInt64(19) != 0,
                 r.IsDBNull(20) ? null : r.GetDouble(20),
-                LastUser(seg.Last, r.IsDBNull(21) ? null : r.GetString(21), Dt(r, 16), r.IsDBNull(22) ? null : r.GetString(22)),
+                LastUser(seg.Last, r.IsDBNull(21) ? null : r.GetString(21), fact.LastTerminal, r.IsDBNull(22) ? null : r.GetString(22)),
                 r.GetInt32(28),
                 r.GetInt64(27) != 0,
-                r.IsDBNull(0) ? "unknown" : ConfigStateOf(ConfigHash(merged),
+                r.IsDBNull(0) ? "unknown" : ConfigStateOf(expectedHash,
                     r.IsDBNull(25) ? null : r.GetString(25), r.IsDBNull(26) ? null : r.GetString(26), DateTime.UtcNow),
                 PauseOf(merged),
                 ParseResources(r.IsDBNull(29) ? null : r.GetString(29)),
@@ -276,7 +269,7 @@ ORDER BY n.name";
                 !r.IsDBNull(35),
                 !r.IsDBNull(36) && r.GetInt64(36) != 0,
                 r.IsDBNull(37) ? null : r.GetInt64(37) != 0,
-                CaptureStateOf(r.IsDBNull(26) ? null : r.GetString(26), DateTime.UtcNow)));
+                CaptureStateOf(r.IsDBNull(26) ? null : r.GetString(26), DateTime.UtcNow, expectedHash)));
         }
         // Хосты только с прошлыми сегментами (без строки в hosts, без записей
         // сегодня и без консоли) — в SQL их нет, добавляем по итогам. Ограниченный
@@ -321,13 +314,16 @@ ORDER BY n.name";
         return "ok";
     }
 
-    internal static string CaptureStateOf(string? capturesJson, DateTime nowUtc)
+    internal static string CaptureStateOf(string? capturesJson, DateTime nowUtc, string? expectedHash = null)
     {
         if (capturesJson is null) return "unknown";
         var fresh = ParseCaptures(capturesJson).Where(c => c.At is { } at &&
             at <= nowUtc.AddMinutes(1) && nowUtc - at < CaptureAliveWindow).ToList();
         if (fresh.Count == 0) return "missing";
-        if (fresh.Any(c => c.Recording == true)) return "active";
+        if (expectedHash != null && fresh.Any(c => c.ConfigHash != expectedHash)) return "unknown";
+        if (fresh.All(c => c.CaptureMode == "activity")) return "activity";
+        if (fresh.All(c => c.CaptureMode == "stopped")) return "paused";
+        if (fresh.Any(c => c.Recording == true && c.CaptureMode is null or "video")) return "active";
         return fresh.All(c => c.Recording == false) ? "paused" : "unknown";
     }
 
@@ -420,14 +416,26 @@ SELECT EXISTS(SELECT 1 FROM hosts WHERE name = $n AND id <> $id)
         return RenameOutcome.Renamed;
     }
 
-    public bool SetHostGroup(long hostId, long? groupId)
+    public bool SetHostGroup(long hostId, long? groupId) => AssignGroup([hostId], groupId).Count > 0;
+
+    internal List<long> AssignGroup(IEnumerable<long> ids, long? groupId)
     {
         using var c = Open();
+        using var tx = c.BeginTransaction();
         using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "UPDATE hosts SET group_id = $g WHERE id = $id";
         cmd.Parameters.AddWithValue("$g", (object?)groupId ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$id", hostId);
-        return cmd.ExecuteNonQuery() > 0;
+        var key = cmd.Parameters.Add("$id", SqliteType.Integer);
+        var changed = new List<long>();
+        foreach (long id in ids.Distinct())
+        {
+            CheckHostPolicy(tx, id, null, moving: true, destination: groupId);
+            key.Value = id;
+            if (cmd.ExecuteNonQuery() > 0) changed.Add(id);
+        }
+        tx.Commit();
+        return changed;
     }
 
     // Этап 2: закрепить устройство за сотрудником (веб-UI). person == null —

@@ -79,7 +79,7 @@ public sealed class TerminalAudit
         _quarantine = new TranscriptQuarantine(cfg.QuarantineDir,
             Math.Clamp(cfg.QuarantineMaxBytes, 1024 * 1024, 1024L * 1024 * 1024), TimeSpan.FromDays(Math.Clamp(cfg.QuarantineDays, 1, 30)));
         _quarantine.ValidateSourceDirectory(cfg.TranscriptDir);
-        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
+        var http = AgentTls.CreateClient(TimeSpan.FromMinutes(2));
         var identity = new AgentIdentity(
             new AgentIdentityOptions(uploaderCfg.ServerUrl, uploaderCfg.EnrollToken, cfg.CredentialPath),
             http, logger, _host, AgentIdentity.KindTerminal);

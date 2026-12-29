@@ -21,7 +21,7 @@ public sealed record AgentCredential(
 // Результат проверки секрета агента: имя хоста из учётки.
 public sealed record AgentIdentity(long CredentialId, long HostId, string HostName, string Kind);
 
-public enum EnrollOutcome { Ok, InvalidToken }
+public enum EnrollOutcome { Ok, InvalidToken, UnsupportedPolicy }
 
 public sealed partial class Db
 {
@@ -129,7 +129,7 @@ ORDER BY t.id DESC";
     // duplicate_kind — у хоста уже есть действующая учётка того же вида
     // (переустановка или подделка имени): учётка работает, но видна в UI.
     public (EnrollOutcome Outcome, AgentCredential? Credential, string? TokenName) Enroll(
-        string tokenHash, string hostName, string kind, string secretHash, string? ip, DateTime nowUtc)
+        string tokenHash, string hostName, string kind, string secretHash, string? ip, DateTime nowUtc, bool windowsActivity = false)
     {
         using var c = Open();
         using var tx = c.BeginTransaction(System.Data.IsolationLevel.Serializable);
@@ -165,11 +165,49 @@ WHERE token_hash = $h AND revoked_at IS NULL AND expires_at > $now
             h.Transaction = tx;
             h.CommandText = @"
 INSERT INTO hosts (name, group_id) VALUES ($n, $g) ON CONFLICT(name) DO NOTHING;
-UPDATE hosts SET group_id = $g WHERE name = $n AND group_id IS NULL AND $g IS NOT NULL;
 SELECT id FROM hosts WHERE name = $n;";
             h.Parameters.AddWithValue("$n", hostName);
             h.Parameters.AddWithValue("$g", (object?)tokenGroup ?? DBNull.Value);
             hostId = Convert.ToInt64(h.ExecuteScalar());
+        }
+
+        // Даже регистрация терминала не должна переносить существующий
+        // видеоагент в несовместимую группу без проверки.
+        if (tokenGroup is long destination)
+        {
+            using var move = c.CreateCommand();
+            move.Transaction = tx;
+            move.CommandText = "UPDATE hosts SET group_id = $g WHERE id = $id AND group_id IS NULL";
+            move.Parameters.AddWithValue("$g", destination);
+            move.Parameters.AddWithValue("$id", hostId);
+            if (move.ExecuteNonQuery() > 0 && HostHasActivity(tx, hostId))
+            {
+                if (kind != AgentAuth.KindVideo || !windowsActivity) return (EnrollOutcome.UnsupportedPolicy, null, null);
+                move.CommandText = "SELECT agent_target_version FROM host_groups WHERE id=$g";
+                if (!SupportsTarget(move.ExecuteScalar() as string)) return (EnrollOutcome.UnsupportedPolicy, null, null);
+            }
+        }
+
+        // Проверяем фактическую группу в той же транзакции. При отказе
+        // откатываются и создание хоста, и расходование токена.
+        {
+            using var check = c.CreateCommand();
+            check.Transaction = tx;
+            check.CommandText = """
+                SELECT h.config_json, g.config_json,
+                       EXISTS(SELECT 1 FROM agent_credentials a WHERE a.host_id=h.id AND a.kind='video' AND a.revoked_at IS NULL)
+                FROM hosts h
+                LEFT JOIN host_groups g ON g.id = h.group_id WHERE h.id = $id
+                """;
+            check.Parameters.AddWithValue("$id", hostId);
+            using var row = check.ExecuteReader();
+            if (row.Read())
+            {
+                string json = MergeConfig(row.IsDBNull(1) ? null : row.GetString(1), row.IsDBNull(0) ? null : row.GetString(0));
+                if (Activity(json) && kind != AgentAuth.KindTerminal &&
+                    (kind != AgentAuth.KindVideo || !windowsActivity || row.GetBoolean(2)))
+                    return (EnrollOutcome.UnsupportedPolicy, null, null);
+            }
         }
 
         bool duplicate;

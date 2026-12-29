@@ -28,7 +28,7 @@ public static class UploaderLoop
         }
 
         var uploader = new Uploader(cfg, loggerFactory.CreateLogger("Watcher.Uploader.Uploader"));
-        using var diagnosticsHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        using var diagnosticsHttp = AgentTls.CreateClient(TimeSpan.FromSeconds(20));
         var diagnostics = new DiagnosticClient(diagnosticsHttp, uploader.Identity, cfg.ServerUrl, DiagnosticJournal.For(cfg.CredentialPath), cfg.LogDir, cfg.UpdateDir);
         var updater = new AgentUpdater(cfg, installer, loggerFactory.CreateLogger("Watcher.Uploader.Update"));
         logger.LogInformation("Auto-update: {State}", updater.Platform is { } p ? p : "off (no UpdatePublicKey or unsupported install)");
@@ -44,6 +44,8 @@ public static class UploaderLoop
         DateTime lastOrphanSweep = DateTime.MinValue;
         DateTime lastAgeSweep = DateTime.MinValue;
         var losses = LossJournal.For(cfg);
+        var activity = new ActivityQueue(cfg.QueueDir, losses);
+        uploader.HeartbeatAccepted += activity.Authorized;
         var resources = AgentResources.For(cfg);
         Action<string, long> Lost(string reason) => (file, size) => losses.Add(file, size, reason, DateTime.UtcNow);
         if (string.IsNullOrWhiteSpace(cfg.FfmpegPath))
@@ -164,6 +166,15 @@ public static class UploaderLoop
             {
                 await uploader.SendHeartbeatAsync(heartbeatHost, AppVersion.Current, totalDroppedSegments, ct, updater, losses, resources);
                 lastHeartbeat = DateTime.UtcNow;
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                try { await activity.DrainAsync(DateTime.UtcNow, uploader.Identity.HasCredential, uploader.SendActivityAsync, ct); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning("activity queue unavailable ({Reason})", ex.GetType().Name);
+                }
             }
 
             await diagnostics.SendAsync(AppVersion.Current, () => resources.Collect(DateTime.UtcNow), cfg.QueueDir, ct);

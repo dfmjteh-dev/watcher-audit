@@ -42,7 +42,10 @@ public sealed record CapturedConfigPayload(
     bool? ShowCursor = null,
     // 0.14.3: по домену вкладки браузера — RecordingPolicy.
     List<string>? ExcludeSites = null,
-    List<string>? IncludeSites = null)
+    List<string>? IncludeSites = null,
+    string? SiteDetail = null,
+    bool? InputSummary = null,
+    bool? InputCounters = null)
 {
     // Ключа нет в конфиге с сервера — берём значение агента по умолчанию (его
     // appsettings на момент запуска), а не оставляем последнее применённое:

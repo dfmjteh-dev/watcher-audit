@@ -33,9 +33,14 @@ test('обновления: пакет с подписью → целевая в
   await page.locator('.field', { hasText: 'Версия' }).locator('input').fill('0.99.0');
   await page.locator('.field', { hasText: 'Подпись' }).locator('input').fill(sign('windows-msi', '0.99.0'));
   await page.locator('input[type=file]').setInputFiles({ name: 'pkg.msi', mimeType: 'application/octet-stream', buffer: content });
+  // После multipart-загрузки сбрасываются также другие связанные списки.
+  const cachedGroups = () => page.evaluate(async () => (await import('/api.js')).cachedApiData('/api/groups'));
+  await page.evaluate(async () => (await import('/api.js')).api('/api/groups'));
+  expect(await cachedGroups()).not.toBeNull();
   await page.click('button:has-text("Загрузить")');
   await expect(page.locator('details.fold', { hasText: 'Пакеты на сервере' }).locator('tbody tr')).toContainText(['0.99.0']);
 
+  expect(await cachedGroups()).toBeNull();
   await page.locator(`select[aria-label="Целевая версия ${F.group}"]`).selectOption('0.99.0');
   await expect(page.locator(`select[aria-label="Целевая версия ${F.group}"]`)).toHaveValue('0.99.0');
 

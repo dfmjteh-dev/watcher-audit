@@ -13,13 +13,15 @@ namespace Watcher.Server;
 // отчёт, что считался напрямую.
 
 // Hour/Day — местное время сервера (Kind Unspecified), начало часа/суток.
-public sealed record HostHourFact(string Host, DateTime Hour, double ActiveSec, DateTime LastEndUtc);
+public sealed record HostHourFact(string Host, DateTime Hour, double ActiveSec, DateTime LastEndUtc,
+    double VideoSec = 0, double ActivitySec = 0, DateTime? FirstStartUtc = null);
 
-public sealed record UserHourFact(string Host, string User, DateTime Hour, double ActiveSec, int Segments, DateTime LastEndUtc);
+public sealed record UserHourFact(string Host, string User, DateTime Hour, double ActiveSec, int Segments, DateTime LastEndUtc,
+    double VideoSec = 0, double ActivitySec = 0, DateTime? FirstStartUtc = null);
 
 public sealed record AppDayFact(string Host, string User, DateTime Day, string Process, double Sec, double SecWork, double NoSite, double NoSiteWork);
 
-public sealed record SubjectDayFact(string Host, string User, DateTime Day, string Kind, string Key, string Variant, double Sec, double SecWork);
+public sealed record SubjectDayFact(string Host, string User, DateTime Day, string Kind, string Key, string Variant, double Sec, double SecWork, string? Page = null);
 
 public sealed record ReportFactSet(List<HostHourFact> HostHours, List<UserHourFact> UserHours, List<AppDayFact> Apps, List<SubjectDayFact> Subjects)
 {
@@ -41,33 +43,46 @@ public static class ReportFacts
             var e = Min(eu + offset, toLocal);
             return e > s ? (s, e) : null;
         }
-        List<(DateTime S, DateTime E)> Locals(IEnumerable<ReportSegment> segs) =>
+        List<(DateTime S, DateTime E)> Locals(IEnumerable<(string Host, string? User, DateTime StartUtc, DateTime EndUtc, bool Video)> segs) =>
             segs.Select(s => Local(s.StartUtc, s.EndUtc)).Where(x => x is not null).Select(x => x!.Value).ToList();
 
-        foreach (var host in segments.GroupBy(s => s.Host))
+        // Для каждой метрики объединяем пересечения отдельно. Источники могут пересекаться.
+        static IEnumerable<(DateTime Hour, double Sec, DateTime Last, DateTime First, double Video, double Activity)> Coverage(
+            List<(DateTime S, DateTime E)> video, List<(DateTime S, DateTime E)> activity)
         {
-            var merged = Reports.Merge(Locals(host));
-            foreach (var (hour, sec, last) in ByHour(merged))
-                set.HostHours.Add(new HostHourFact(host.Key, hour, sec, last - offset));
+            var v = ByHour(Reports.Merge(video)).ToDictionary(x => x.Hour, x => x.Sec);
+            var a = ByHour(Reports.Merge(activity)).ToDictionary(x => x.Hour, x => x.Sec);
+            foreach (var h in ByHour(Reports.Merge(video.Concat(activity))))
+                yield return (h.Hour, h.Sec, h.Last, h.First, v.GetValueOrDefault(h.Hour), a.GetValueOrDefault(h.Hour));
+        }
+
+        // Интервалы без видео участвуют в объединении времени, но не в числе записей.
+        var observed = segments.Select(s => (s.Host, s.User, s.StartUtc, s.EndUtc, Video: true))
+            .Concat(activity.Where(a => a.WithoutVideo).Select(a =>
+                (a.Host, a.User, a.StartUtc, EndUtc: a.StartUtc.AddSeconds(a.Seconds), Video: false)));
+        foreach (var host in observed.GroupBy(s => s.Host))
+        {
+            foreach (var h in Coverage(Locals(host.Where(s => s.Video)), Locals(host.Where(s => !s.Video))))
+                set.HostHours.Add(new HostHourFact(host.Key, h.Hour, h.Sec, h.Last - offset, h.Video, h.Activity, h.First - offset));
 
             foreach (var user in host.Where(s => !string.IsNullOrEmpty(s.User)).GroupBy(s => s.User!, StringComparer.OrdinalIgnoreCase))
             {
-                var mergedUser = Reports.Merge(Locals(user));
-                var hours = ByHour(mergedUser).ToDictionary(h => h.Hour);
+                var videos = Locals(user.Where(s => s.Video));
+                var hours = Coverage(videos, Locals(user.Where(s => !s.Video))).ToDictionary(h => h.Hour);
                 // Сегмент считается в часе, где он начался (или в первом часе окна).
-                var counts = Locals(user)
+                var counts = videos
                     .GroupBy(x => HourOf(x.S)).ToDictionary(g => g.Key, g => g.Count());
                 foreach (var hour in hours.Keys.Union(counts.Keys).Order())
                 {
                     var h = hours.GetValueOrDefault(hour);
                     set.UserHours.Add(new UserHourFact(host.Key, user.Key, hour, h.Sec, counts.GetValueOrDefault(hour),
-                        (h.Last == default ? hour : h.Last) - offset));
+                        h.Last - offset, h.Video, h.Activity, h.First - offset));
                 }
             }
         }
 
         var apps = new Dictionary<(string Host, string User, DateTime Day, string Process), double[]>(new AppKeyComparer());
-        var subjects = new Dictionary<(string Host, string User, DateTime Day, string Kind, string Key, string Variant), double[]>();
+        var subjects = new Dictionary<(string Host, string User, DateTime Day, string Kind, string Key, string Variant, string? Page), double[]>();
         foreach (var a in activity)
         {
             if (Local(a.StartUtc, a.StartUtc.AddSeconds(Math.Max(0, a.Seconds))) is not { } iv) continue;
@@ -86,7 +101,8 @@ public static class ReportFacts
                 if (noSite) { acc[2] += sec; acc[3] += work; }
                 if (subject is not null)
                 {
-                    var sk = (a.Host, user, day, AppKinds.Names[kind], key!, subject);
+                    string? page = kind == AppKind.Browser && ActivityPage.Allowed(a.Site, a.Page, "path") ? a.Page : null;
+                    var sk = (a.Host, user, day, AppKinds.Names[kind], key!, subject, page);
                     var s = subjects.TryGetValue(sk, out var y) ? y : subjects[sk] = new double[2];
                     s[0] += sec;
                     s[1] += work;
@@ -94,7 +110,7 @@ public static class ReportFacts
             }
         }
         foreach (var (k, v) in apps) set.Apps.Add(new AppDayFact(k.Host, k.User, k.Day, k.Process, v[0], v[1], v[2], v[3]));
-        foreach (var (k, v) in subjects) set.Subjects.Add(new SubjectDayFact(k.Host, k.User, k.Day, k.Kind, k.Key, k.Variant, v[0], v[1]));
+        foreach (var (k, v) in subjects) set.Subjects.Add(new SubjectDayFact(k.Host, k.User, k.Day, k.Kind, k.Key, k.Variant, v[0], v[1], k.Page));
         return set;
     }
 
@@ -106,8 +122,8 @@ public static class ReportFacts
         bool Work(DateTime hour) => !workHoursOnly || IsWorkHour(hour);
 
         var hostHours = user is null
-            ? f.HostHours.Where(h => Work(h.Hour)).Select(h => (h.Host, h.Hour, h.ActiveSec, h.LastEndUtc))
-            : f.UserHours.Where(h => U(h.User) && Work(h.Hour)).Select(h => (h.Host, h.Hour, h.ActiveSec, h.LastEndUtc));
+            ? f.HostHours.Where(h => Work(h.Hour)).Select(h => (h.Host, h.Hour, h.ActiveSec, h.LastEndUtc, h.VideoSec, h.ActivitySec, h.FirstStartUtc))
+            : f.UserHours.Where(h => U(h.User) && Work(h.Hour)).Select(h => (h.Host, h.Hour, h.ActiveSec, h.LastEndUtc, h.VideoSec, h.ActivitySec, h.FirstStartUtc));
 
         var perHour = new SortedDictionary<string, double>(StringComparer.Ordinal);
         var perDayAll = new SortedDictionary<string, double>(StringComparer.Ordinal);
@@ -126,7 +142,8 @@ public static class ReportFacts
             }
             double active = g.Sum(h => h.ActiveSec);
             total += active;
-            hosts.Add(new HostActivity(g.Key, active, perDay.Count, g.Max(h => h.LastEndUtc), perDay));
+            hosts.Add(new HostActivity(g.Key, active, perDay.Count, g.Max(h => h.LastEndUtc), perDay,
+                g.Sum(h => h.VideoSec), g.Sum(h => h.ActivitySec), g.Min(h => h.FirstStartUtc)));
         }
 
         double Sec(AppDayFact a) => workHoursOnly ? a.SecWork : a.Sec;
@@ -170,9 +187,13 @@ public static class ReportFacts
                 var rows = g.SelectMany(x => x.Rows).ToList();
                 string top = variants.OrderByDescending(v => v.Value).ThenBy(v => v.Key, StringComparer.Ordinal).First().Key;
                 string display = g.MaxBy(x => x.Variants.Values.Sum())!.Display;
+                var paths = rows.Any(r => r.Page is not null)
+                    ? rows.GroupBy(r => r.Page).Select(p => new SitePathUsage(p.Key, p.Sum(SubSec)))
+                        .OrderByDescending(p => p.Seconds).ThenBy(p => p.Path, StringComparer.Ordinal).ToList()
+                    : null;
                 return new SubjectUsage(g.Key.Kind, display, top, variants.Count, variants.Values.Sum(),
                     rows.Select(r => r.Host).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
-                    rows.Where(r => r.User.Length > 0).Select(r => r.User).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+                    rows.Where(r => r.User.Length > 0).Select(r => r.User).Distinct(StringComparer.OrdinalIgnoreCase).Count(), paths);
             })
             .OrderByDescending(s => s.Seconds).Take(500).ToList();
 
@@ -186,9 +207,9 @@ public static class ReportFacts
     internal static DateTime HourOf(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, 0, 0, t.Kind);
 
     // Слитые интервалы → (час, секунд в нём, конец последнего интервала в часе).
-    private static IEnumerable<(DateTime Hour, double Sec, DateTime Last)> ByHour(List<(DateTime S, DateTime E)> merged)
+    private static IEnumerable<(DateTime Hour, double Sec, DateTime Last, DateTime First)> ByHour(List<(DateTime S, DateTime E)> merged)
     {
-        var acc = new SortedDictionary<DateTime, (double Sec, DateTime Last)>();
+        var acc = new SortedDictionary<DateTime, (double Sec, DateTime Last, DateTime First)>();
         foreach (var (s, e) in merged)
             for (var h = HourOf(s); h < e; h = h.AddHours(1))
             {
@@ -196,9 +217,9 @@ public static class ReportFacts
                 var he = Min(e, h.AddHours(1));
                 if (he <= hs) continue;
                 var cur = acc.GetValueOrDefault(h);
-                acc[h] = (cur.Sec + (he - hs).TotalSeconds, Max(cur.Last, he));
+                acc[h] = (cur.Sec + (he - hs).TotalSeconds, Max(cur.Last, he), cur.Sec == 0 ? hs : cur.First);
             }
-        return acc.Select(kv => (kv.Key, kv.Value.Sec, kv.Value.Last));
+        return acc.Select(kv => (kv.Key, kv.Value.Sec, kv.Value.Last, kv.Value.First));
     }
 
     // Интервал → (сутки, секунд в них, из них в рабочее время).

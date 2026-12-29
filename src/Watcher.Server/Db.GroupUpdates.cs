@@ -27,6 +27,7 @@ WHERE host_id=$h AND action='update' AND code LIKE 'group-update:%' ORDER BY iss
         using var c = Open();
         // Один писатель на хост, включая его video/terminal учётки и параллельные heartbeat.
         using var tx = c.BeginTransaction();
+        if (!SupportsTarget(grant.Version) && HostHasActivity(tx, identity.HostId)) return false;
         using var cmd = c.CreateCommand(); cmd.Transaction = tx;
         cmd.Parameters.AddWithValue("$cid", identity.CredentialId); cmd.Parameters.AddWithValue("$h", identity.HostId);
         cmd.Parameters.AddWithValue("$name", identity.HostName); cmd.Parameters.AddWithValue("$kind", identity.Kind);

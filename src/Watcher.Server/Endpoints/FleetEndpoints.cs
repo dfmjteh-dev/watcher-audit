@@ -61,6 +61,7 @@ public static class FleetEndpoints
             var entry = db.GetGroupConfig(id);
             return Results.Ok(new
             {
+                screenModeSupported = db.SupportsScreenMode(id, true),
                 configVersion = entry?.ConfigVersion,
                 config = entry is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(entry.ConfigJson),
             });
@@ -80,6 +81,7 @@ public static class FleetEndpoints
             var hosts = db.Inventory().Where(h => h.GroupId == id).ToList();
             return Results.Ok(new
             {
+                activityReady = db.ActivityReady(id, true),
                 total = hosts.Count,
                 ok = hosts.Count(h => h.ConfigState == "ok"),
                 pending = hosts.Where(h => h.ConfigState == "pending").Select(h => h.Name),
@@ -91,6 +93,7 @@ public static class FleetEndpoints
         {
             if (AgentConfigValidation.Validate(req.Config) is { } configError)
                 return Results.BadRequest(new { error = configError });
+            // До готовности очереди, отчётов и сеансов Windows режим не назначается даже пустой группе.
             int? version = db.SetGroupConfig(id, JsonSerializer.Serialize(req.Config));
             if (version is null) return Results.NotFound();
             audit.Write(ctx, "group.config.set", $"group:{id}", new { configVersion = version, config = req.Config });
@@ -193,6 +196,7 @@ public static class FleetEndpoints
             var groupEntry = group is { } g ? db.GetGroupConfig(g.Id) : null;
             return Results.Ok(new
             {
+                screenModeSupported = db.SupportsScreenMode(id, false),
                 configVersion = entry?.ConfigVersion,
                 config = entry is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(entry.ConfigJson),
                 group = group is { } gr ? new
@@ -238,6 +242,7 @@ public static class FleetEndpoints
         {
             if (AgentConfigValidation.Validate(req.Config) is { } configError)
                 return Results.BadRequest(new { error = configError });
+            // До готовности очереди, отчётов и сеансов Windows режим не назначается даже пустой группе.
             int? version = db.SetHostConfig(id, JsonSerializer.Serialize(req.Config));
             if (version is null) return Results.NotFound();
             audit.Write(ctx, "host.config.set", HostTarget(db, id), new { configVersion = version, config = req.Config });
@@ -265,9 +270,8 @@ public static class FleetEndpoints
                 return Results.BadRequest(new { error = "unknown group" });
             int updated = 0;
             var moved = new List<string>();
-            foreach (long id in req.HostIds.Distinct())
+            foreach (long id in db.AssignGroup(req.HostIds, req.GroupId))
             {
-                if (!db.SetHostGroup(id, req.GroupId)) continue;
                 updated++;
                 audit.Write(ctx, "host.group", HostTarget(db, id), new { groupId = req.GroupId, bulk = true });
                 if (db.HostNameById(id) is { } name) moved.Add(name);
@@ -288,11 +292,17 @@ public static class FleetEndpoints
         string? expected = effective is null ? null : Db.ConfigHash(effective.ConfigJson);
         var group = db.HostGroup(hostId);
         var status = db.AgentStatusOf(name);
+        string? mode = effective is null ? null : CapturePolicy.Create(effective.PolicyRevision,
+            JsonSerializer.Deserialize<JsonElement>(effective.ConfigJson)).Mode;
         return new
         {
+            activityReady = db.ActivityReady(hostId, false),
             expected = new
             {
                 hash = expected,
+                captureMode = mode,
+                modeSource = effective?.ModeSource,
+                policyRevision = effective?.PolicyRevision,
                 groupName = group?.Name,
                 groupVersion = group is { } g ? db.GetGroupConfig(g.Id)?.ConfigVersion : null,
                 hostVersion = db.GetHostConfig(hostId)?.ConfigVersion,
@@ -302,7 +312,14 @@ public static class FleetEndpoints
             {
                 c.User,
                 c.ConfigHash,
-                c.Recording,
+                recording = c.CaptureMode is "stopped" or "activity" ? false
+                    : c.ConfigHash == expected && c.At is { } stamp && stamp <= nowUtc.AddMinutes(1)
+                        && nowUtc - stamp < Db.CaptureAliveWindow ? c.Recording : null,
+                c.PolicyRevision,
+                c.CaptureMode,
+                policyApplied = effective is not null && c.PolicyRevision == effective.PolicyRevision &&
+                    c.CaptureMode == mode && c.ConfigHash == expected && c.At is { } time &&
+                    time <= nowUtc.AddMinutes(1) && nowUtc - time < Db.CaptureAliveWindow,
                 at = c.At?.ToString("o"),
                 alive = c.At is { } at && nowUtc - at < Db.CaptureAliveWindow,
                 current = c.ConfigHash == expected,

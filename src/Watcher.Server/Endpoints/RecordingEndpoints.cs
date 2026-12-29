@@ -253,6 +253,8 @@ public static class RecordingEndpoints
     private static object ActivityDto(ActivityRow a) => new
     {
         a.SegmentId,
+        source = a.SegmentId.HasValue ? "video" : "activity",
+        endUtc = a.EndUtc?.ToString("o"),
         a.Host,
         a.SessionUser,
         ts = a.Ts.ToString("o"),

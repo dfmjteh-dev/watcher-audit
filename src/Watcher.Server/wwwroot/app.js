@@ -1,5 +1,6 @@
 import { html, render, useState, useEffect, useRef } from './lib.js';
-import { api } from './api.js';
+import { api, setApiSession, HttpError } from './api.js';
+import { prefetchPage } from './navigation-cache.js';
 import { setServerZone, getTheme, applyTheme } from './format.js';
 import { OverviewView } from './views/overview.js';
 import { HostListView } from './views/hostlist.js';
@@ -7,7 +8,7 @@ import { HostPage } from './views/host.js';
 import { TerminalView } from './views/terminal.js';
 import { SettingsPage, settingsSections } from './views/settings.js';
 import { ChangePasswordView } from './views/password.js';
-import { Mark } from './views/common.js';
+import { Mark, ErrorBox } from './views/common.js';
 import { ReportsView } from './views/reports.js';
 import { t, getLang, setLang } from './i18n.js';
 
@@ -98,6 +99,8 @@ function App() {
   const [hash, setHash] = useState(location.hash || '#/');
   const [me, setMe] = useState(undefined);
   const [nav, setNav] = useState(0);
+  const [accepted, setAccepted] = useState(null);
+  const [routeError, setRouteError] = useState(null);
 
   useEffect(() => {
     // nav — счётчик переходов: «Консоль» поверх #/console?s=5 (адрес, который
@@ -107,16 +110,30 @@ function App() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  // Роль не известна — не критично: показываем всё, страницы сами вернут 403.
   // Зона сервера — до первого рендера страниц: границы суток считаются при загрузке.
-  useEffect(() => { api('/api/me').then(m => { setServerZone(m.timeZone); setMe(m); }, () => setMe({ role: null, version: null })); }, []);
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    api('/api/me', { signal: controller.signal }).then(m => {
+      if (cancelled) return;
+      setApiSession(m); setServerZone(m.timeZone); setMe(m);
+      setAccepted({ hash, nav }); setRouteError(null);
+      if (hash === '#/' || hash === '#') { prefetchPage('#/'); prefetchPage('#/hosts'); }
+    }, error => {
+      if (cancelled || error.name === 'AbortError') return;
+      setRouteError(error);
+      if (error instanceof HttpError && [401, 403].includes(error.status)) { setMe(undefined); setAccepted(null); }
+    });
+    return () => { cancelled = true; controller.abort(); };
+  }, [hash, nav]);
 
-  const { parts, params } = parse(hash);
+  const viewHash = accepted?.hash || hash;
+  const { parts, params } = parse(viewHash);
   // «Настройки» без раздела — первый доступный роли.
   const redirect = parts[0] === 'settings' && !parts[1] && me ? '#/settings/' + (settingsSections(me.role)[0] || { id: 'groups' }).id : null;
   useEffect(() => { if (redirect) location.replace(redirect); }, [redirect]);
 
-  if (me === undefined || redirect) return null;
+  if (me === undefined || !accepted || redirect) return routeError ? html`<main class="main"><${ErrorBox} error=${routeError} /></main>` : null;
 
   const logout = async () => {
     await api('/api/logout', { method: 'POST' }).catch(() => {});
@@ -127,14 +144,14 @@ function App() {
     <header class="topbar">
       <nav class="topnav" aria-label=${t('Разделы')}>
         ${NAV.filter(n => !me.role || !n.roles || n.roles.includes(me.role)).map(n => html`
-          <a key=${n.id} href=${'#/' + n.id} class=${(parts[0] || '') === n.id ? 'current' : ''}>${n.label}</a>`)}
+          <a key=${n.id} href=${'#/' + n.id} onPointerEnter=${() => prefetchPage('#/' + n.id)} onFocus=${() => prefetchPage('#/' + n.id)} class=${(parts[0] || '') === n.id ? 'current' : ''}>${n.label}</a>`)}
       </nav>
       <div class="spacer"></div>
       <${UserMenu} me=${me} onLogout=${logout} />
       <a class="brand" href="#/" title=${t('Watcher — обзор')}><${Mark} /><span>WATCHER</span></a>
     </header>
     <main class="main">
-      <div class="container" key=${hash + '|' + nav}>${routeView(parts, params, me)}</div>
+      <div class="container" key=${accepted.hash + '|' + accepted.nav}>${routeError && html`<${ErrorBox} error=${routeError} />`}${routeView(parts, params, me)}</div>
     </main>`;
 }
 

@@ -34,7 +34,7 @@ function GroupRow({ g, onChanged }) {
     <tr>
       <td data-label=${t('Название')}>${editing
         ? html`<input aria-label=${t('Название группы')} autofocus value=${name} onInput=${e => setName(e.target.value)} onKeyDown=${onKey} onBlur=${rename} />`
-        : html`<button class="link" title=${t('переименовать')} onClick=${() => setEditing(true)}>${g.name} ✎</button>`}</td>
+        : html`<button class="link" title=${t('переименовать')} onClick=${() => { setName(g.name); setEditing(true); }}>${g.name} ✎</button>`}</td>
       <td data-label=${t('Хостов')}>${g.hostCount}</td>
       <td>
         <a class="mr" href=${'#/settings/groups/' + g.id + '/config'}>${t('Конфиг')}</a>

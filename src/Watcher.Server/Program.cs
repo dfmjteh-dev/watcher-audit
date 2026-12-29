@@ -88,6 +88,8 @@ builder.Services.AddSingleton(new Db(cfg.DbPath));
 builder.Services.AddSingleton<RecordingIngest>();
 builder.Services.AddSingleton<MaintenanceSigner>();
 builder.Services.AddSingleton<AppCatalogCache>();
+builder.Services.AddHostedService<PreparedStatistics>();
+builder.Services.AddHostedService<PreparedAppCatalog>();
 builder.Services.AddSingleton<AuditLog>();
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddSingleton<HostRenameNotices>();
@@ -258,6 +260,14 @@ app.Logger.LogInformation("Watcher.Server {Version} starting", AppVersion.Curren
 SecurityHeaders.Use(app);
 app.UseAuthentication();
 AuthGate.Use(app);
+app.Use(async (ctx, next) =>
+{
+    try { await next(ctx); }
+    catch (ActivityConflictException) when (!ctx.Response.HasStarted)
+    {
+        await Results.Conflict(new { error = Db.PolicyUnavailable }).ExecuteAsync(ctx);
+    }
+});
 // После AuthGate — она уже вернула 401 неаутентифицированным на /api/*, сюда
 // долетают только залогиненные; эта проверяет роль и возвращает 403 (через
 // OnRedirectToAccessDenied выше) там, где эндпоинт помечен RequireAuthorization.
@@ -286,6 +296,7 @@ app.MapDiagnosticEndpoints();
 app.MapDiagnosticArchiveEndpoints();
 app.MapMaintenanceEndpoints();
 app.MapUploadEndpoints();
+app.MapActivityBatchEndpoints();
 app.MapEventsEndpoints();
 app.MapFleetEndpoints();
 app.MapAndroidPolicyEndpoints();
@@ -325,7 +336,7 @@ namespace Watcher.Server
         // Этап 12 (Android): фактическое состояние удалённой блокировки устройства.
         bool? Locked = null,
         // Этап 12+ (Android): админ снял блокировку локально (офлайн-разблокировка).
-        bool? AdminUnlocked = null);
+        bool? AdminUnlocked = null, int? CapturePolicyVersion = null, int? WindowsActivityVersion = null);
     // 0.13 (PR9б): CPU/память процессов агента и очередь (AgentResources у агента).
     public sealed record ResourceReport(double? CpuPercent, long MemBytes, int Processes, long QueueBytes, int QueueFiles);
     public sealed record GroupAgentVersionRequest(string? Version);
@@ -337,7 +348,7 @@ namespace Watcher.Server
     public sealed record ReleaseLegalHoldRequest(string? Reason);
 
     // Задача G1 (roadmap-next.md).
-    public sealed record EnrollRequest(string? Token, string? Host, string? Kind);
+    public sealed record EnrollRequest(string? Token, string? Host, string? Kind, int? CapturePolicyVersion = null, int? WindowsActivityVersion = null);
 
     // Этап 3 Android-агента (docs/android-plan.md): пачка событий устройства.
     // Detail — непрозрачный для сервера JSON (type-специфичные поля), поэтому

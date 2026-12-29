@@ -22,7 +22,7 @@ test('отчёты: активность, приложения, пользова
   await page.click('.tabs >> text=Приложения');
   await expect(page.locator('.panel', { hasText: 'Самые используемые приложения' })).toContainText('WINWORD');
   await page.click('.tabs >> text=Пользователи');
-  const users = page.locator('.panel', { hasText: 'Самые активные пользователи' });
+  const users = page.locator('.panel', { hasText: 'Наблюдение по учёткам' });
   await expect(users).toContainText('ivan');
   await expect(users).toContainText('petr');
 
@@ -75,4 +75,34 @@ test('настройки программ: только admin', async ({ page })
   page.expectHttpError(403, '/api/settings/app-kinds');
   const status = await page.evaluate(async () => (await fetch('/api/settings/app-kinds')).status);
   expect(status).toBe(403);
+});
+
+test('наблюдение без видео и повторная проверка доступа перед CSV', async ({page}) => {
+  await login(page);
+  let deny = false;
+  await page.route('**/api/reports/activity?*', async route => {
+    if (deny) return route.fulfill({status:403});
+    const response = await route.fetch();
+    const data = await response.json();
+    data.hosts = [{host:'sample',source:'activity',activeSec:60,observedSec:60,videoSec:0,windowSec:120,
+      firstObserved:'2026-01-01T10:00:00Z',lastActive:'2026-01-01T10:01:00Z',activeDays:1}];
+    await route.fulfill({response,json:data});
+  });
+  await page.goto('/#/reports');
+  const row = page.locator('tr').filter({hasText:'sample'});
+  await expect(row).toContainText('Без видео');
+  await expect(row.locator('[data-label="Видео"]')).toHaveText('0');
+  await expect(row.locator('[data-label="Активное окно"]')).toHaveText('2 мин');
+  const button = page.getByRole('button',{name:'CSV',exact:true});
+  const [file] = await Promise.all([page.waitForEvent('download'),button.click()]);
+  const csv = require('fs').readFileSync(await file.path(),'utf8');
+  expect(csv).toMatch(/sample;Без видео;[^;]+;60;0;120;/);
+  deny = true;
+  page.expectHttpError(403,'/api/reports/activity');
+  let downloaded = false;
+  page.on('download', () => { downloaded = true; });
+  const [dialog] = await Promise.all([page.waitForEvent('dialog'),button.click()]);
+  expect(dialog.message()).toContain('CSV не создан');
+  await expect(row).toHaveCount(0);
+  expect(downloaded).toBe(false);
 });

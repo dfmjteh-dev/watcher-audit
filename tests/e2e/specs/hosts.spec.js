@@ -237,3 +237,20 @@ test('ресурсы агента: в списке хостов и в «Инфо
   await expect(dd).toContainText('CPU 3% · память 150.0 MB · процессов 3');
   await expect(dd).toContainText('очередь 50.0 MB (4 ф.)');
 });
+
+test('режим экрана и подтверждение ревизии для сеанса Windows', async ({ page }) => {
+  await login(page);
+  const host = 'kassa-01';
+  const heartbeat = body => page.evaluate(async data => (await fetch('/api/heartbeat', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  })).json(), { host, ip: '10.1.0.11', version: F.agentVersion, capturePolicyVersion: 1, ...body });
+  const { configHash, capturePolicy } = await heartbeat({});
+  expect(capturePolicy.mode).toBe('video');
+  await heartbeat({ configHash, captures: [{ user: 'test', recording: false, at: new Date().toISOString(),
+    configHash, captureMode: 'video', policyRevision: capturePolicy.revision }] });
+  await page.goto('/#/hosts/kassa-01/config');
+  const panel = page.locator('.config-status');
+  await expect(panel).toContainText('Режим экрана video');
+  await expect(panel).toContainText('ревизия подтверждена');
+  await expect(panel).toContainText('Отключение видео не отключает аудит терминала');
+});

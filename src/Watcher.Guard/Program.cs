@@ -139,7 +139,7 @@ try
         { DiagnosticJournal.At(Path.Combine(root, "recovery-diagnostics.json")).Capture("recovery-task", true, "task migration failed"); }
     }
     var policyForDelivery = GuardPaths.Load();
-    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+    using var http = AgentTls.CreateClient(TimeSpan.FromSeconds(20));
     var clients = new List<(string Kind, DiagnosticClient Client)>();
     if (policyForDelivery is not null)
         foreach (var entry in policyForDelivery.Credentials)

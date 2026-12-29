@@ -12,7 +12,7 @@ namespace Watcher.Server;
 
 // Процесс записи экрана на станции (сессия пользователя): какой конфиг применил,
 // пишет ли сейчас, когда последний раз отметился.
-public sealed record CaptureReport(string? User, string? ConfigHash, bool? Recording, DateTime? At);
+public sealed record CaptureReport(string? User, string? ConfigHash, bool? Recording, DateTime? At, long? PolicyRevision = null, string? CaptureMode = null);
 
 // Потерянная запись, как её сообщил агент. RecordedAt — когда запись была
 // сделана (из имени файла), Reason — quota | age | broken | transcript-no-4688.

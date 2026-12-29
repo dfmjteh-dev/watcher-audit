@@ -107,10 +107,12 @@ public sealed class AgentResources
             try
             {
                 string sent = Path.DirectorySeparatorChar + "sent" + Path.DirectorySeparatorChar;
-                foreach (var f in new DirectoryInfo(dir).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }))
+                var root = new DirectoryInfo(dir);
+                int prefix = root.FullName.TrimEnd(Path.DirectorySeparatorChar).Length;
+                foreach (var f in root.EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }))
                 {
                     // Консольный агент держит выгруженное в queue/sent, raw-output/sent.
-                    if (f.FullName[dir.TrimEnd(Path.DirectorySeparatorChar).Length..].Contains(sent, StringComparison.Ordinal)) continue;
+                    if (f.FullName[prefix..].Contains(sent, StringComparison.Ordinal)) continue;
                     bytes += f.Length;
                     files++;
                 }

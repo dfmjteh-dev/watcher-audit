@@ -36,6 +36,16 @@ const SECTIONS = [
       desc: t('Степень сжатия: меньше — лучше картинка и больше файлы (0–51).') },
     { key: 'preset', type: 'select', label: t('Скорость кодирования'), options: PRESETS.map(p => [p, p]), def: 'ultrafast',
       desc: t('Медленнее — меньше файлы и выше нагрузка на процессор станции.') },
+    { key: 'captureMode', type: 'select', label: t('Режим экрана Windows'), def: t('Видео'),
+      options: [['video', t('Видео')], ['activity', t('Активность без видео')]],
+      desc: t('Отключение видео не отключает аудит терминала.') },
+    { key: 'siteDetail', type: 'select', label: t('Детализация сайта'), def: t('Только домен'),
+      options: [['domain', t('Только домен')], ['path', t('Домен и обезличенный путь')]],
+      desc: t('В режиме без видео при полной детализации. Путь сохраняет известные разделы сайта. Неизвестные части заменяются метками, параметры и фрагмент удаляются.') },
+    { key: 'inputCounters', type: 'bool', label: t('Счётчики ввода в сеансе'), def: t('нет'),
+      desc: t('Только без видео при включённом опросе окон. Клики, нажатия клавиш и оценка времени движения мыши за пакет. Без текста, кодов клавиш и координат в отчёте.') },
+    { key: 'inputSummary', type: 'bool', label: t('Давность ввода в сеансе'), def: t('нет'),
+      desc: t('Только без видео при включённом опросе окон. Показывает время с вводом за последние 60 секунд и без него. Содержимое ввода не собирается.') },
     { key: 'activity', type: 'select', label: t('Активное окно'), options: ACTIVITY, def: t('процесс и заголовок окна'),
       desc: t('Что записывать о программе на переднем плане — для поиска по окнам.') },
     { key: 'showCursor', type: 'bool', label: t('Курсор мыши на видео'), def: t('да'),
@@ -144,6 +154,7 @@ export function formatSchedule(list) {
 
 // Значение ключа конфига → текст поля формы.
 function toText(f, v) {
+  if (f.key === 'siteDetail' && v === 'category') return 'domain';
   if (v === undefined || v === null) return '';
   if (f.type === 'bool') return v ? 'true' : 'false';
   if (f.type === 'list' || f.type === 'checks') return v.join(', ');
@@ -155,6 +166,7 @@ function toText(f, v) {
 
 // Как значение выглядит в строке «сейчас: …».
 function shown(f, v) {
+  if (f.key === 'siteDetail' && v === 'category') return t('Устаревшая настройка. При сохранении останется только домен.');
   if (f.type === 'bool') return v ? t('да') : t('нет');
   if (f.type === 'select') return (f.options.find(([k]) => k === v) || [v, v])[1];
   if (f.type === 'rules') return v.length ? t('{0} прав.', v.length) : t('пусто');
@@ -254,6 +266,9 @@ export function ConfigView({ kind, id }) {
   const own = data.config || {};
   const group = data.group?.config || null;
   const gName = data.group?.name;
+  const mode = form.captureMode || group?.captureMode || 'video';
+  const detail = form.activity || group?.activity || 'full';
+  const showMode = data.screenModeSupported || own.captureMode === 'activity';
   const versionText = data.configVersion
     ? t('версия {0}', data.configVersion)
     : (isHost ? t('своих настроек нет — всё из группы или по умолчанию') : t('не задан — у хостов значения по умолчанию'));
@@ -267,12 +282,12 @@ export function ConfigView({ kind, id }) {
     if (f.type === 'schedule') return html`<${ScheduleGrid} value=${form[f.key]} parse=${parseSchedule} format=${formatSchedule}
       onChange=${v => setForm(fm => ({ ...fm, [f.key]: v }))} />`;
     if (f.type === 'select') return html`
-      <select value=${form[f.key]} onChange=${set(f.key)}>
+      <select name=${f.key} value=${form[f.key]} onChange=${set(f.key)}>
         <option value="">${isHost && group?.[f.key] ? t('как в группе') : t('по умолчанию')}</option>
         ${f.options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}
       </select>`;
     if (f.type === 'bool') return html`
-      <select value=${form[f.key]} onChange=${set(f.key)}>
+      <select name=${f.key} value=${form[f.key]} onChange=${set(f.key)}>
         <option value="">${isHost && group?.[f.key] != null ? t('как в группе') : t('по умолчанию')}</option>
         <option value="true">${t('да')}</option>
         <option value="false">${t('нет')}</option>
@@ -297,13 +312,17 @@ export function ConfigView({ kind, id }) {
         : t('Поля хоста перекрывают конфиг группы; пустые берутся из группы, а если в группе не заданы — значение агента по умолчанию.'))
       : t('Действует на все хосты группы. Пустое поле — значение агента по умолчанию; у отдельного хоста любое поле можно задать поверх группы.')}
       ${' '}${t('Агент применяет изменения в течение минуты, без перезапуска.')}</div>
-    <${ConfigStatusPanel} kind=${kind} id=${id} reloadKey=${reloadKey} />
+    <${ConfigStatusPanel} showMode=${showMode} kind=${kind} id=${id} reloadKey=${reloadKey} />
     <form onSubmit=${save}>
+      ${showMode && mode === 'activity' && html`<div class="hint">
+        ${t('Ранее записанные видео останутся в очереди до отправки или удаления по правилам хранения.')}
+        ${detail === 'off' && html`<div class="warn-text">${t('Сбор окон отключён. Выберите процесс или процесс и заголовок, чтобы получать данные без видео.')}</div>`}
+      </div>`}
       ${SECTIONS.map(sec => html`
         <div class="panel config-section">
           <h3>${sec.title}</h3>
           <div class="config-grid">
-            ${sec.fields.map(f => html`
+            ${sec.fields.filter(f => showMode || !['captureMode', 'siteDetail', 'inputSummary', 'inputCounters'].includes(f.key)).map(f => html`
               <div class=${'field' + (LIST_TYPES.includes(f.type) ? ' wide' : '')} key=${f.key}>
                 <label>${f.label}</label>
                 ${control(f)}

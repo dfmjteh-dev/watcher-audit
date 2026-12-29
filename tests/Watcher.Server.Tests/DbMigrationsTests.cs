@@ -64,6 +64,23 @@ public class DbMigrationsTests : IDisposable
         Assert.NotEmpty(Backups());
     }
     [Fact]
+    public void CountersPreserveOldBatchesWithoutInventingZeros()
+    {
+        using var c = Connect();
+        DbMigrations.Apply(c, Db.Migrations.Take(39).ToList(), _dbPath);
+        Exec(c, """
+            INSERT INTO activity_batches(host_id,batch_id,session_id,session_user,revision,
+                started_at,ended_at,digest,recent_ms,idle_ms,unknown_ms)
+            VALUES(1,'old','s','user',1,'2026-12-01T10:00:00Z','2026-12-01T10:00:01Z',X'00',1000,0,0)
+            """);
+        DbMigrations.Apply(c, Db.Migrations, _dbPath);
+        Assert.Equal(1, Scalar(c, """
+            SELECT count(*) FROM activity_batches WHERE batch_id='old' AND recent_ms=1000
+                AND mouse_clicks IS NULL AND key_presses IS NULL AND mouse_move_ms IS NULL
+            """));
+    }
+
+    [Fact]
     public void Fresh_db_is_at_latest_version()
     {
         _ = new Db(_dbPath);

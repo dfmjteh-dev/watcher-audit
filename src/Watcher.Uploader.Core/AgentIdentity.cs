@@ -102,7 +102,14 @@ public sealed class AgentIdentity
             string url = $"{_cfg.ServerUrl.TrimEnd('/')}/api/enroll";
             using var req = new HttpRequestMessage(HttpMethod.Post, url)
             {
-                Content = JsonContent.Create(new { token = _cfg.EnrollToken, host = _host, kind = _kind }),
+                Content = JsonContent.Create(new
+                {
+                    token = _cfg.EnrollToken,
+                    host = _host,
+                    kind = _kind,
+                    capturePolicyVersion = OperatingSystem.IsWindows() ? 1 : (int?)null,
+                    windowsActivityVersion = OperatingSystem.IsWindows() && _kind == "video" ? 1 : (int?)null
+                }),
             };
             using var resp = await _http.SendAsync(req, ct);
             if (resp.StatusCode == HttpStatusCode.Unauthorized)

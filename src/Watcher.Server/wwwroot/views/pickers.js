@@ -134,11 +134,12 @@ export function HostPeople({ host }) {
       <h3>${t('Пользователи')}</h3>
       ${data.users.length === 0 ? html`<div class="muted">${t('В записи пока никто не попадал.')}</div>` : html`
         <table class="responsive">
-          <thead><tr><th>${t('Пользователь')}</th><th>${t('Видео')}</th><th>${t('Последнее видео')}</th><th>${t('Консоль')}</th><th>${t('Последняя консоль')}</th></tr></thead>
+          <thead><tr><th>${t('Пользователь')}</th><th>${t('Видео')}</th><th>${t('Последнее видео')}</th><th>${t('Без видео')}</th><th>${t('Консоль')}</th><th>${t('Последняя консоль')}</th></tr></thead>
           <tbody>${data.users.map(u => html`<tr key=${u.user}>
             <td data-label=${t('Пользователь')}>${u.user}</td>
             <td data-label=${t('Видео')}>${u.segments || '—'}</td>
             <td data-label=${t('Последнее видео')}>${u.lastVideo ? html`<span title=${fmtDt(u.lastVideo)}>${ago(u.lastVideo)}</span>` : '—'}</td>
+            <td data-label=${t('Без видео')}>${u.lastObservation ? fmtDt(u.lastObservation) : '—'}</td>
             <td data-label=${t('Консоль')}>${u.terminalSessions || '—'}</td>
             <td data-label=${t('Последняя консоль')}>${u.lastConsole ? html`<span title=${fmtDt(u.lastConsole)}>${ago(u.lastConsole)}</span>` : '—'}</td>
           </tr>`)}</tbody>

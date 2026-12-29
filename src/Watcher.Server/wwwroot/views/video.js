@@ -106,9 +106,11 @@ function ActivitySearch({ host, onPick }) {
     ${state && state.rows && html`
       <div class="activity-results">
         ${state.rows.length
-          ? html`<div class="muted small">${t('«{0}»: {1} — клик открывает момент', state.query, state.rows.length + (state.rows.length === 200 ? '+' : ''))}</div>
+          ? html`<div class="muted small">${t('«{0}» · {1}', state.query, state.rows.length + (state.rows.length === 200 ? '+' : ''))}</div>
             <ul>${state.rows.map((a, i) => html`
-              <li key=${i}><button class="link" onClick=${() => onPick(ms(a.ts))}>${fmtDt(a.ts)}</button>
+              <li key=${i}>${a.segmentId == null
+                ? html`<span>${fmtDt(a.ts)} → ${fmtDt(a.endUtc)} · ${t('Без видео')}</span>`
+                : html`<button class="link" onClick=${() => onPick(ms(a.ts))}>${fmtDt(a.ts)}</button>`}
                 ${a.sessionUser ? html`<span class="muted small">${a.sessionUser}</span> ` : ''}${windowLabel(a)}</li>`)}</ul>`
           : html`<div class="muted small">${t('«{0}» — не найдено', state.query)}</div>`}
       </div>`}`;

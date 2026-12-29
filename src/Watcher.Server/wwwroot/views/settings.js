@@ -1,5 +1,6 @@
 import { html } from '../lib.js';
 import { useApi } from '../api.js';
+import { prefetchPage } from '../navigation-cache.js';
 import { fmtSize } from '../format.js';
 import { ErrorBox, Loading } from './common.js';
 import { GroupsView } from './groups.js';
@@ -34,7 +35,7 @@ export const settingsSections = role => SECTIONS.filter(s => !role || s.roles.in
 // Общие сроки — только чтение (appsettings.json/.env, configuration.md); сроки
 // по группам и legal hold (H6) — admin, отдельными панелями ниже.
 function StorageSection({ role }) {
-  const { data: o, error } = useApi('/api/overview');
+  const { data: o, error } = useApi('/api/overview?prepared=true');
   if (error) return html`<${ErrorBox} error=${error} />`;
   if (!o) return html`<${Loading} />`;
   const s = o.storage;
@@ -67,7 +68,7 @@ export function SettingsPage({ section, rest, params, role, serverVersion , canM
   const current = SECTIONS.find(s => s.id === section);
   let body;
   if (!current || !sections.includes(current)) body = html`<div class="empty error">${t('Раздел недоступен для вашей роли')}</div>`;
-  else if (current.id === 'groups' && rest[0] && rest[1] === 'config') body = html`<${ConfigView} kind="group" id=${Number(rest[0])} /><${AndroidPolicyEditor} kind="group" id=${Number(rest[0])} canManage=${canManagePhones === true} />`;
+  else if (current.id === 'groups' && rest[0] && rest[1] === 'config') body = html`<${ConfigView} kind="group" id=${Number(rest[0])} />${canManagePhones === true && html`<${AndroidPolicyEditor} kind="group" id=${Number(rest[0])} canManage=${true} />`}`;
   else if (current.id === 'groups') body = html`<${GroupsView} />`;
   else if (current.id === 'users') body = html`<${UsersView} />`;
   else if (current.id === 'ldap') body = html`<${LdapView} />`;
@@ -81,7 +82,7 @@ export function SettingsPage({ section, rest, params, role, serverVersion , canM
   return html`
     <h2 class="page-title">${t('Настройки')}</h2>
     <div class="tabs">
-      ${sections.map(s => html`<a key=${s.id} href=${'#/settings/' + s.id} class=${s === current ? 'current' : ''}>${s.label}</a>`)}
+      ${sections.map(s => html`<a key=${s.id} href=${'#/settings/' + s.id} onPointerEnter=${() => prefetchPage('#/settings/' + s.id)} onFocus=${() => prefetchPage('#/settings/' + s.id)} class=${s === current ? 'current' : ''}>${s.label}</a>`)}
     </div>
     ${body}`;
 }

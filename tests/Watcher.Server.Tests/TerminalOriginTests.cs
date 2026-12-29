@@ -155,20 +155,17 @@ public class TerminalOriginTests : IDisposable
     public void Migration_acknowledges_transcript_losses_and_decodes_old_input()
     {
         string path = Path.Combine(_dataDir, "migr.db");
-        var db = new Db(path);
         using (var c = new SqliteConnection($"Data Source={path};Pooling=False"))
         {
             c.Open();
+            DbMigrations.Apply(c, Db.Migrations.Take(32).ToList(), path);
             using var cmd = c.CreateCommand();
             cmd.CommandText = @"
 INSERT INTO host_losses (host, file, recorded_at, size_bytes, reason, reported_at) VALUES ('H', 'PowerShell_transcript.H.a.txt', '2026-11-01T00:00:00Z', 10, 'transcript-no-4688', '2026-11-01T00:00:00Z');
 INSERT INTO host_losses (host, file, recorded_at, size_bytes, reason, reported_at) VALUES ('H', 'seg.mp4', '2026-11-01T00:00:00Z', 10, 'age', '2026-11-01T00:00:00Z');
 INSERT INTO terminal_sessions (host, session_user, kind, started_at, ended_at, duration_sec, input, size_bytes, external_id, uploaded_at, source)
 VALUES ('H', 'u', 'terminal-input', '2026-11-01T00:00:00Z', '2026-11-01T00:00:01Z', 1, $in, 0, 'H:in:1', '2026-11-01T00:00:01Z', 'win-transcript');
-UPDATE terminal_sessions SET input_decoded = NULL;
-UPDATE host_losses SET acknowledged_at = NULL;
-DELETE FROM schema_migrations WHERE version = 33;
-ALTER TABLE terminal_sessions DROP COLUMN origin; ALTER TABLE terminal_sessions DROP COLUMN mode; ALTER TABLE terminal_sessions DROP COLUMN input_decoded;";
+";
             cmd.Parameters.AddWithValue("$in", $"powershell -EncodedCommand {Encoded}");
             cmd.ExecuteNonQuery();
         }
@@ -183,6 +180,5 @@ ALTER TABLE terminal_sessions DROP COLUMN origin; ALTER TABLE terminal_sessions 
         Assert.Equal(1, r.GetInt64(0));
         Assert.Equal(1, r.GetInt64(1));
         Assert.Contains(Script, r.GetString(2));
-        _ = db;
     }
 }

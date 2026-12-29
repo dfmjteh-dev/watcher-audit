@@ -5,14 +5,26 @@ namespace Watcher.Uploader;
 
 public static class AgentTls
 {
-    public static HttpClientHandler PackageHandler() => new()
+    // После ротации короткоживущего сертификата Caddy Schannel может
+    // возобновить TLS со старым сертификатом. Оставляем пул HTTP-соединений,
+    // но для каждого нового соединения Windows запрашиваем полный handshake.
+    internal static SocketsHttpHandler CreateHandler() => new()
     {
-        AllowAutoRedirect = false,
-        CheckCertificateRevocationList = true,
-        ServerCertificateCustomValidationCallback = ValidateCertificate
+        SslOptions = { AllowTlsResume = !OperatingSystem.IsWindows() }
     };
 
-    private static bool ValidateCertificate(HttpRequestMessage request, X509Certificate2? certificate, X509Chain? chain, SslPolicyErrors errors)
+    public static HttpClient CreateClient(TimeSpan timeout) => new(CreateHandler()) { Timeout = timeout };
+
+    public static SocketsHttpHandler PackageHandler()
+    {
+        var handler = CreateHandler();
+        handler.AllowAutoRedirect = false;
+        handler.SslOptions.CertificateRevocationCheckMode = X509RevocationMode.Online;
+        handler.SslOptions.RemoteCertificateValidationCallback = ValidateCertificate;
+        return handler;
+    }
+
+    private static bool ValidateCertificate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
     {
         if (errors == SslPolicyErrors.None) return true;
         if (certificate is null || chain is null) return false;

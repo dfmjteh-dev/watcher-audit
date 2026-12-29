@@ -23,6 +23,8 @@ CREATE INDEX ix_agent_maintenance_host ON agent_maintenance(host_id,issued_at DE
     public void IssueMaintenance(AgentCredential credential, SignedMaintenanceGrant grant, string actor, bool offline = false)
     {
         using var c = Open(); using var tx = c.BeginTransaction(); using var cmd = c.CreateCommand(); cmd.Transaction = tx;
+        if (grant.Grant.Action == "update" && !SupportsTarget(grant.Grant.Version) && HostHasActivity(tx, credential.HostId))
+            throw new ActivityConflictException();
         cmd.CommandText = @"INSERT INTO agent_maintenance(id,credential_id,host_id,action,status,code,issued_at,expires_at,grant_json)
 VALUES($id,$cid,$h,$action,$state,$state,$at,$expires,$grant)";
         cmd.Parameters.AddWithValue("$id", grant.Grant.Id); cmd.Parameters.AddWithValue("$cid", credential.Id); cmd.Parameters.AddWithValue("$h", credential.HostId);

@@ -30,6 +30,7 @@ public static class ReportEndpoints
             if (!string.IsNullOrEmpty(process)) source = source with { Apps = source.Apps.Where(a => string.Equals(a.Process, process, StringComparison.OrdinalIgnoreCase)).ToList(), Subjects = [] };
             var report = ReportFacts.Aggregate(source, workHours, u);
             double Seconds(AppDayFact a) => workHours ? a.SecWork : a.Sec;
+            var windowsByHost = source.Apps.GroupBy(a => a.Host).ToDictionary(g => g.Key, g => g.Sum(Seconds));
             var appAccounts = source.Apps.GroupBy(a => (a.Host, User: a.User.ToUpperInvariant())).ToDictionary(g => g.Key, g => g.ToList());
             var accounts = source.UserHours.Where(a => !workHours || ReportFacts.IsWorkHour(a.Hour))
                 .GroupBy(a => (a.Host, User: a.User.ToUpperInvariant())).Select(g =>
@@ -40,6 +41,8 @@ public static class ReportEndpoints
                         user = g.First().User,
                         accountHost = g.Key.Host,
                         activeSec = g.Sum(a => a.ActiveSec),
+                        videoSec = g.Sum(a => a.VideoSec),
+                        activitySec = g.Sum(a => a.ActivitySec),
                         windowSec = apps.Sum(Seconds),
                         hosts = 1,
                         topHosts = new[] { g.Key.Host },
@@ -49,6 +52,7 @@ public static class ReportEndpoints
                 }).Where(a => string.IsNullOrEmpty(process) || a.windowSec > 0).OrderByDescending(a => a.activeSec).Take(1001).ToList();
             var state = facts.LoadState();
             audit.Write(ctx, "report.activity", host is null ? null : $"host:{host}", new { from, to, groupId, user, workHours });
+            ctx.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new
             {
                 from,
@@ -62,6 +66,8 @@ public static class ReportEndpoints
                 accounts = accounts.Take(1000),
                 accountsTruncated = accounts.Count > 1000,
                 coverage = "unknown",
+                interactionSec = (double?)null,
+                observedSec = report.TotalActiveSec,
                 // Подсказки поля «Пользователь» — все за период, без фильтра по пользователю.
                 knownUsers = db.ReportUsers(from, to, allowed, groupId, host),
                 totalActiveSec = Math.Round(report.TotalActiveSec),
@@ -70,6 +76,12 @@ public static class ReportEndpoints
                 hosts = report.Hosts.Select(h => new
                 {
                     h.Host,
+                    h.Source,
+                    observedSec = h.ActiveSec,
+                    h.VideoSec,
+                    h.ActivitySec,
+                    windowSec = windowsByHost.GetValueOrDefault(h.Host),
+                    firstObserved = h.FirstStartUtc?.ToString("o"),
                     activeSec = Math.Round(h.ActiveSec),
                     h.ActiveDays,
                     lastActive = h.LastActiveUtc?.ToString("o"),
@@ -77,7 +89,7 @@ public static class ReportEndpoints
                 }),
                 apps = report.Apps.Select(a => new { a.Process, seconds = Math.Round(a.Seconds), a.Hosts, a.Users, accounts = source.Apps.Where(x => x.User.Length > 0 && Seconds(x) > 0 && string.Equals(x.Process, a.Process, StringComparison.OrdinalIgnoreCase)).Select(x => (x.Host, User: x.User.ToUpperInvariant())).Distinct().Count() }),
                 browserNoSiteSec = Math.Round(report.BrowserNoSiteSec),
-                subjects = report.Subjects.Select(s => new { s.Kind, s.Subject, s.Example, s.Variants, seconds = Math.Round(s.Seconds), s.Hosts, s.Users }),
+                subjects = report.Subjects.Select(s => new { s.Kind, s.Subject, s.Example, s.Variants, seconds = Math.Round(s.Seconds), s.Hosts, s.Users, s.Paths }),
                 users = report.Users.Select(u => new
                 {
                     u.User,
